@@ -1,0 +1,1953 @@
+-- Core routing engine: MIDI Learn, multi-port controller routing,
+-- macros, pickup soft-takeover, relative encoders, echo guard, and SysEx sync.
+-- Designed to run identically on norns and in standalone Lua unit tests.
+
+local M = {}
+
+local function load_local(rel_path, mod_name)
+  local info = debug.getinfo(1, "S")
+  local src = info and info.source or ""
+  if string.sub(src, 1, 1) == "@" then
+    local dir = string.match(src, "^@(.+)/[^/]+%.lua$")
+    if dir then
+      local chunk, err = loadfile(dir .. "/" .. rel_path .. ".lua")
+      if chunk then return chunk() end
+      error("greipr: failed loading " .. rel_path .. ": " .. tostring(err))
+    end
+  end
+  return require(mod_name)
+end
+
+local feedback_engine = load_local("feedback_engine", "lib.feedback_engine")
+local mode_engine = load_local("mode_engine", "lib.mode_engine")
+local dt2_sync = load_local("dt2_sync", "lib.dt2_sync")
+local meta_engine = load_local("meta_engine", "lib.meta_engine")
+local profile_validator = load_local("profile_validator", "lib.profile_validator")
+
+local PC_SYNC_DEBOUNCE_MS = 120
+local MORPH_MIN_INTERVAL_MS = 25
+local LEARN_REL_PROBE_MS = 300
+M.MAX_SNAP_PARAMS = 24
+
+local Router = {}
+Router.__index = Router
+
+local function default_track_channels()
+  local ch = {}
+  for t = 1, 16 do ch[t] = t end
+  return ch
+end
+
+local function default_config()
+  return {
+    dt2_port = 1,
+    armed = true,
+    auto_channel = 10,
+    fx_channel = 0, -- 0 = off by default (avoid colliding with Track 16)
+    passthrough = "notes", -- "off" | "notes" | "all"
+    sync_on_pc = true,
+    startup_sync = "needed", -- "needed" | "always" | "off"
+    sync_mode = "smart", -- "smart" | "active" | "full"
+    rel_fallback = "center", -- "center" | "wait"
+    active_track_poll = "off", -- "off" | "1/4" | "1/8" | "1/16"
+    active_profile = nil,
+    track_channels = default_track_channels(),
+  }
+end
+
+local function clone_target(t, dt2)
+  local step = math.floor(tonumber(t.nudge_step) or 1)
+  if step < 1 then step = 1 elseif step > 64 then step = 64 end
+  if meta_engine.is_meta_target(t) then
+    return meta_engine.normalize_target({
+      track = "sys",
+      parameter_id = t.parameter_id,
+      mode = t.mode,
+      mom = t.mom,
+      meta_arg = t.meta_arg,
+      meta_arg2 = t.meta_arg2,
+      curve = t.curve or "linear",
+      invert = t.invert == true,
+      nudge_step = step,
+      nudge_cycle = t.nudge_cycle == true,
+    })
+  end
+  local pdef = (dt2 and t.parameter_id) and dt2.BY_ID[t.parameter_id] or nil
+  local pmin, pmax = 0, 127
+  if pdef and dt2.domain then
+    pmin, pmax = dt2.domain(pdef)
+  end
+  local lo = math.max(pmin, math.min(pmax, tonumber(t.min) or pmin))
+  local hi = math.max(lo, math.min(pmax, tonumber(t.max) or pmax))
+  local beats = tonumber(t.attr_beats) or 8
+  if beats <= 0 then beats = 8 end
+  local mode = t.mode
+  local mom = (t.mom == true)
+  if mode == "momentary" then
+    mode = "set"
+    if t.mom == nil then mom = true end
+  elseif mode == "trigger" then
+    mode = "set"
+  end
+  return {
+    track = t.track or (t.parameter_id and 1 or nil),
+    parameter_id = t.parameter_id,
+    min = lo,
+    max = hi,
+    curve = t.curve or "linear",
+    invert = t.invert == true,
+    mode = mode,
+    mom = mom,
+    enc_scale = tonumber(t.enc_scale) or 1,
+    nudge_step = step,
+    nudge_cycle = t.nudge_cycle == true,
+    attr_beats = beats,
+    attr_return = t.attr_return == true,
+  }
+end
+
+local function clone_mapping(m, next_id, dt2)
+  local targets = {}
+  for i, t in ipairs(m.targets or {}) do
+    targets[i] = clone_target(t, dt2)
+  end
+  local src = m.source or {}
+  local src_type = src.type or "none"
+  local has_src = (src_type ~= "none")
+  local src_mode = src.mode or (src_type == "touch" and "touch" or "absolute")
+  if src_mode == "momentary" or src_mode == "trigger" then
+    src_mode = "set"
+  end
+  return {
+    id = next_id or m.id,
+    name = m.name or "Mapping",
+    enabled = m.enabled ~= false,
+    snap_include = m.snap_include ~= false,
+    source = {
+      port = src.port,
+      port_name = src.port_name,
+      type = src_type,
+      enc_fmt = (src_type == "cc") and src.enc_fmt or nil,
+      channel = (src.channel and tonumber(src.channel)) or (has_src and 1 or nil),
+      number = (src.number and tonumber(src.number)) or (has_src and 0 or nil),
+      mode = src_mode,
+      gate_type = has_src and (src.gate_type or "none") or nil,
+      gate_port = (has_src and src.gate_port ~= nil) and tonumber(src.gate_port) or nil,
+      gate_channel = has_src and (tonumber(src.gate_channel) or tonumber(src.channel) or 1) or nil,
+      gate_number = has_src and (tonumber(src.gate_number) or 0) or nil,
+      gate_timeout_ms = has_src and (tonumber(src.gate_timeout_ms) or ((src.gate_type == "timeout") and (src_type == "touch" and 150 or 300) or 0)) or nil,
+    },
+    targets = targets,
+  }
+end
+
+local function clone_feedback_dest(d, parent_rule, src_spec, dt2)
+  local pr = parent_rule or {}
+  local dst = (d and d.dest) or d or {}
+  local fb_mode = (d and d.fb_mode) or pr.fb_mode or "value"
+  local smin, smax = 0, 127
+  if src_spec and dt2 and dt2.domain then
+    smin, smax = dt2.domain(src_spec)
+  end
+  local min_v = tonumber((d and d.min) or pr.min)
+  local max_v = tonumber((d and d.max) or pr.max)
+  if fb_mode == "range" then
+    min_v = math.max(smin, math.min(smax, min_v or smin))
+    max_v = math.max(min_v, math.min(smax, max_v or smax))
+  else
+    min_v = math.max(0, math.min(127, min_v or 0))
+    max_v = math.max(0, math.min(127, max_v or 127))
+  end
+  local thresh_v = tonumber((d and d.threshold) or pr.threshold) or ((smin == 0 and smax == 1) and 1 or math.max(smin, 1))
+  if fb_mode == "gate" or fb_mode == "k2-led" then
+    thresh_v = math.max(smin, math.min(smax, thresh_v))
+  end
+  return {
+    port = dst.port,
+    port_name = dst.port_name,
+    type = dst.type or "cc",
+    channel = tonumber(dst.channel) or 1,
+    number = tonumber(dst.number) or 0,
+    fb_mode = fb_mode,
+    min = min_v,
+    max = max_v,
+    out_val = tonumber((d and d.out_val) or pr.out_val) or 127,
+    threshold = thresh_v,
+    on_color = (d and d.on_color) or pr.on_color or "green",
+    off_color = (d and d.off_color) or pr.off_color or "off",
+    invert = ((d and d.invert ~= nil) and d.invert or pr.invert) == true,
+  }
+end
+
+local function clone_feedback_rule(r, next_id, dt2)
+  local src = r.source or {}
+  local src_spec = meta_engine.resolve_spec(dt2, src)
+  local dests = {}
+  if type(r.dests) == "table" and #r.dests > 0 then
+    for i, d in ipairs(r.dests) do
+      dests[i] = clone_feedback_dest(d, r, src_spec, dt2)
+    end
+  else
+    dests[1] = clone_feedback_dest(r.dest or {}, r, src_spec, dt2)
+  end
+  local d1 = dests[1]
+  return {
+    id = next_id or r.id,
+    name = r.name or "Feedback",
+    enabled = r.enabled ~= false,
+    source = {
+      track = src.track or 1,
+      parameter_id = src.parameter_id or "filter.frequency",
+    },
+    dest = {
+      port = d1.port,
+      type = d1.type,
+      channel = d1.channel,
+      number = d1.number,
+    },
+    dests = dests,
+    fb_mode = d1.fb_mode,
+    min = d1.min,
+    max = d1.max,
+    out_val = d1.out_val,
+    threshold = d1.threshold,
+    on_color = d1.on_color,
+    off_color = d1.off_color,
+    invert = d1.invert,
+  }
+end
+
+function M.new(deps)
+  assert(deps and deps.dt2_params and deps.midi_core and deps.sysex, "missing required modules")
+  local self = setmetatable({
+    dt2 = deps.dt2_params,
+    mc = deps.midi_core,
+    sx = deps.sysex,
+    meta = meta_engine,
+    MAX_SNAP_PARAMS = M.MAX_SNAP_PARAMS,
+    send_midi = deps.send_midi or function() end,
+    now_ms = deps.now_ms or function() return os.clock() * 1000 end,
+    get_bpm = deps.get_bpm or function() return 120 end,
+    port_name = deps.port_name or function(p) return "Port " .. tostring(p) end,
+    find_dt2_port = deps.find_dt2_port,
+    unassigned_devices = deps.unassigned_devices or function() return {} end,
+    on_change = deps.on_change or function() end,
+
+    config = default_config(),
+    mappings = {},
+    next_mapping_id = 1,
+    feedback_rules = {},
+    next_feedback_id = 1,
+    feedback_lit_notes = {},
+    feedback_activity = {},
+
+    decoders = {},
+    sysex_parser = nil,
+    param_state = {},
+    track_machines = {},
+    pickup_state = {},
+    scale_state = {},
+    touch_state = {},
+    touch_gate_held = {},
+    touch_last_pos = {},
+    gate_deadlines = {},
+    enc_accum = {},
+    button_held = {},
+    momentary_prev = {},
+    aftertouch_prev = {},
+    meta_prev = {},
+    attractor_state = {},
+    last_ctrl_norm = {},
+    echo_guard = {},
+    port_activity = {},
+    last_dt2_raw_event = nil,
+    last_dt2_midi_at = nil,
+    last_activity = nil,
+    last_routed_mapping_idx = nil,
+    last_routed_event = nil,
+    last_meta_seq = 0,
+    last_meta_event = nil,
+    active_snap_slot = 1,
+    pending_pc_sync_at = nil,
+    mru_slots = {}, -- up to 12 mapping IDs in stable visual rows
+    mru_times = {}, -- mapping_id -> timestamp_ms
+    mru_seq = {}, -- mapping_id -> monotonic trigger counter
+    mru_seq_counter = 0,
+    snapshots = {}, -- [0]=LSTSNC auto full-sync, [1..4]=user scene snapshots
+    morph = {
+      active = false,
+      pos = 0,
+      target_slot = nil,
+      base = nil,
+      diff_keys = nil,
+      last_send_ms = 0,
+      pending_pos = nil,
+      pending_opts = nil,
+      safe_warned = false,
+    },
+    dirty = false,
+
+    -- Identity / Sync state
+    identity = {
+      verified = false,
+      product_id = nil,
+      name = nil,
+      supported_ids = {},
+      os_version = nil,
+      build = nil,
+      status = "Not identified",
+    },
+    pending_api = {},
+    pending_sync = nil,
+    sync_queue = {},
+    poll_fail_streak = 0,
+    sync_drain_until = 0,
+    sync_drain_started_at = 0,
+    sync_stats = {
+      rx_ok = 0,
+      rx_corrupt = 0,
+      rx_aborted_midi = 0,
+      rx_timeout = 0,
+      drained = 0,
+      last_rtt_ms = nil,
+      avg_rtt_ms = nil,
+      rtt_samples = 0,
+    },
+    next_msg_id = 20000,
+    last_sync_slot = nil,
+    last_sync_kind = nil,
+    last_sync_status = "No sync yet",
+    dt2_midi_config = nil,
+    active_track = nil,
+    active_track_syncing = nil,
+    next_active_track_poll_at = 0,
+    sync_pending_until = 0,
+    sync_flash_until = 0,
+    sync_flash_ok = nil,
+    boot_check_pending = false,
+    boot_needs_settings = false,
+    boot_no_dt2 = false,
+    boot_sync_failed = false,
+    boot_sync_error = nil,
+
+    -- MIDI Learn state
+    learn = {
+      active = false,
+      detect_relative = false,
+      on_capture = nil,
+      on_dt2 = nil,
+      audition_target = nil,
+      audition_mode = "absolute",
+      audition_source = nil,
+      rel_samples = {},
+      rel_suggestion = nil,
+      probe_event = nil,
+      probe_deadline = nil,
+    },
+  }, Router)
+  self.sysex_parser = deps.sysex.StreamParser.new({
+    lazy = true,
+    streaming = true,
+    get_stream_spec = function(family, dump_type, slot)
+      return self:get_sysex_stream_spec(family, dump_type, slot)
+    end,
+    on_abort = function(info)
+      dt2_sync.on_sysex_abort(self, info)
+    end,
+  })
+  return self
+end
+
+function Router:get_decoder(port_id)
+  local dec = self.decoders[port_id]
+  if not dec then
+    dec = self.mc.Decoder.new()
+    self.decoders[port_id] = dec
+  end
+  return dec
+end
+
+function Router:resolve_target_channel(target)
+  if not target or not target.parameter_id then return nil, nil end
+  local param = self.dt2.BY_ID[target.parameter_id]
+  if not param then return nil, nil end
+  if param.is_fx then
+    local ch = tonumber(self.config.fx_channel) or 0
+    if ch < 1 or ch > 16 then return nil, param end
+    return ch, param
+  end
+  if target.track == "auto" then
+    local ch = tonumber(self.config.auto_channel) or 0
+    if ch < 1 or ch > 16 then return nil, param end
+    return ch, param
+  end
+  if target.track == "current" then
+    local at = tonumber(self.active_track)
+    if at and at >= 1 and at <= 16 then
+      local ch = tonumber((self.config.track_channels and self.config.track_channels[at]) or at) or 0
+      if ch >= 1 and ch <= 16 then return ch, param end
+      return nil, param
+    end
+    local ch = tonumber(self.config.auto_channel) or 0
+    if ch < 1 or ch > 16 then return nil, param end
+    return ch, param
+  end
+  local t = tonumber(target.track)
+  if not t or t < 1 or t > 16 then return nil, param end
+  local ch = tonumber((self.config.track_channels and self.config.track_channels[t]) or t) or 0
+  if ch < 1 or ch > 16 then return nil, param end
+  return ch, param
+end
+
+function Router:tracks_for_channel(ch)
+  local tracks = {}
+  local tc = self.config.track_channels
+  for t = 1, 16 do
+    local mapped = tonumber((tc and tc[t]) or t) or 0
+    if mapped == ch then
+      tracks[#tracks + 1] = t
+    end
+  end
+  return tracks
+end
+
+function Router:reset_track_channels()
+  self.config.track_channels = default_track_channels()
+end
+
+function Router:state_key(target)
+  if not target or not target.parameter_id then return nil end
+  if meta_engine.is_meta_target(target) then return nil end
+  if meta_engine.is_sys_source(target) then
+    return meta_engine.sys_state_key(target.parameter_id)
+  end
+  local param = self.dt2.BY_ID[target.parameter_id]
+  if param and param.is_fx then
+    return "FX:" .. target.parameter_id
+  end
+  if target.track == "auto" then
+    return "AUTO:" .. target.parameter_id
+  end
+  if target.track == "current" then
+    local at = tonumber(self.active_track)
+    if at and at >= 1 and at <= 16 then
+      return tostring(at) .. ":" .. target.parameter_id
+    end
+    return "CUR:" .. target.parameter_id
+  end
+  return tostring(target.track) .. ":" .. target.parameter_id
+end
+
+function Router:format_target(target)
+  if not target or not target.parameter_id then return "---" end
+  if meta_engine.is_meta_target(target) then
+    return meta_engine.format_target(target)
+  end
+  if meta_engine.is_sys_source(target) then
+    return meta_engine.format_sys_source(target)
+  end
+  local param = self.dt2.BY_ID[target.parameter_id]
+  local short = param and param.short or target.parameter_id
+  if param and param.is_fx then
+    return "FX " .. short
+  end
+  if target.track == "auto" then
+    return "Auto " .. short
+  end
+  if target.track == "current" then
+    return "Cur " .. short
+  end
+  return "T" .. tostring(target.track) .. " " .. short
+end
+
+function Router:build_mapping_name(targets)
+  if not targets or #targets == 0 then return "Empty" end
+  if #targets == 1 and not targets[1].parameter_id then return "Empty" end
+  local first = self:format_target(targets[1])
+  if #targets > 1 then
+    return first .. " +" .. (#targets - 1)
+  end
+  return first
+end
+
+function Router:record_mru(mapping_id, _norm_val)
+  if not mapping_id or mapping_id <= 0 then return end
+  local now = self.now_ms()
+  self.mru_times[mapping_id] = now
+  self.mru_seq_counter = (self.mru_seq_counter or 0) + 1
+  self.mru_seq[mapping_id] = self.mru_seq_counter
+
+  for _, id in ipairs(self.mru_slots) do
+    if id == mapping_id then return end
+  end
+  if #self.mru_slots < 12 then
+    self.mru_slots[#self.mru_slots + 1] = mapping_id
+    return
+  end
+  -- Evict the oldest slot so existing lines never jump vertically.
+  local oldest_idx, oldest_ts = 1, self.mru_times[self.mru_slots[1]] or 0
+  for i = 2, #self.mru_slots do
+    local ts = self.mru_times[self.mru_slots[i]] or 0
+    if ts < oldest_ts then
+      oldest_ts = ts
+      oldest_idx = i
+    end
+  end
+  self.mru_slots[oldest_idx] = mapping_id
+end
+
+function Router:get_mru_entries()
+  local by_id = {}
+  for idx, m in ipairs(self.mappings) do
+    by_id[m.id] = { mapping = m, index = idx }
+  end
+  local entries = {}
+  local kept_slots = {}
+  for _, id in ipairs(self.mru_slots) do
+    local rec = by_id[id]
+    if rec then
+      kept_slots[#kept_slots + 1] = id
+      entries[#entries + 1] = {
+        mapping = rec.mapping,
+        index = rec.index,
+        last_hit_ms = self.mru_times[id] or 0,
+      }
+    end
+  end
+  self.mru_slots = kept_slots
+  -- Backfill up to 12 from configured mappings if MRU isn't full yet
+  if #entries < 12 then
+    local seen = {}
+    for _, id in ipairs(kept_slots) do seen[id] = true end
+    for idx, m in ipairs(self.mappings) do
+      if #entries >= 12 then break end
+      if not seen[m.id] then
+        entries[#entries + 1] = {
+          mapping = m,
+          index = idx,
+          last_hit_ms = self.mru_times[m.id] or 0,
+        }
+      end
+    end
+  end
+  return entries
+end
+
+-- Returns up to `limit` most recently triggered mappings, newest first.
+function Router:get_recent_entries(limit)
+  limit = limit or 4
+  local list = {}
+  for idx, m in ipairs(self.mappings) do
+    local ts = self.mru_times[m.id]
+    local seq = self.mru_seq[m.id] or 0
+    if ts and ts > 0 and seq > 0 then
+      list[#list + 1] = {
+        mapping = m,
+        index = idx,
+        last_hit_ms = ts,
+        seq = seq,
+      }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.last_hit_ms ~= b.last_hit_ms then
+      return a.last_hit_ms > b.last_hit_ms
+    end
+    return a.seq > b.seq
+  end)
+  if #list > limit then
+    local trimmed = {}
+    for i = 1, limit do trimmed[i] = list[i] end
+    return trimmed
+  end
+  return list
+end
+
+function Router:count_snapshot_keys(override_mapping, replace_idx)
+  local keys = {}
+  local count = 0
+  local function add_mapping(m)
+    if not m or m.enabled == false or m.snap_include == false then return end
+    for _, t in ipairs(m.targets or {}) do
+      if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
+        local k = self:state_key(t)
+        if k and not keys[k] then
+          keys[k] = true
+          count = count + 1
+        end
+      end
+    end
+  end
+  for i, m in ipairs(self.mappings or {}) do
+    if replace_idx and i == replace_idx then
+      add_mapping(override_mapping)
+    else
+      add_mapping(m)
+    end
+  end
+  if override_mapping and not replace_idx then
+    add_mapping(override_mapping)
+  end
+  return count
+end
+
+function Router:capture_snapshot(slot_idx, include_all, silent)
+  local values = {}
+  local targets = {}
+  local count = 0
+  local function record_target(t)
+    if not t or meta_engine.is_meta_target(t) or meta_engine.is_sys_source(t) then return end
+    local k = self:state_key(t)
+    if k and values[k] == nil and self.param_state[k] ~= nil then
+      values[k] = self.param_state[k]
+      targets[k] = clone_target(t)
+      count = count + 1
+    end
+  end
+  for _, m in ipairs(self.mappings) do
+    if m.enabled ~= false and (slot_idx == 0 or m.snap_include ~= false) then
+      for _, t in ipairs(m.targets or {}) do
+        record_target(t)
+      end
+    end
+  end
+  if slot_idx == 0 then
+    for _, fb in ipairs(self.feedback_rules or {}) do
+      record_target(fb.source)
+    end
+    -- For full-sync (LSTSNC slot 0) or fallback when no mapped params have cached values yet
+    if include_all or count == 0 then
+      for k, v in pairs(self.param_state) do
+        if values[k] == nil then
+          values[k] = v
+          count = count + 1
+        end
+      end
+    end
+  end
+  self.snapshots[slot_idx] = {
+    values = values,
+    targets = targets,
+    count = count,
+    ts = self.now_ms(),
+  }
+  if slot_idx >= 1 then
+    self.dirty = true
+  end
+  if slot_idx == 0 then
+    self:broadcast_sys_feedback("sys.lstsnc")
+  elseif slot_idx >= 1 and slot_idx <= 4 then
+    self:broadcast_sys_feedback("sys.snap_" .. tostring(slot_idx))
+  end
+  if self.morph and self.morph.target_slot == slot_idx then
+    self:reset_morph()
+  end
+  if not silent then
+    self.on_change("snapshot_captured")
+  end
+  return self.snapshots[slot_idx]
+end
+
+local function parse_param_key(key)
+  if type(key) ~= "string" then return nil, nil end
+  local trk_s, pid = string.match(key, "^([^:]+):(.+)$")
+  if not trk_s or not pid then return nil, nil end
+  local up = string.upper(trk_s)
+  if up == "FX" then return "fx", pid end
+  if up == "AUTO" then return "auto", pid end
+  if up == "CUR" or up == "CURRENT" then return "current", pid end
+  return tonumber(trk_s), pid
+end
+
+function Router:recall_snapshot(slot_idx)
+  local snap = self.snapshots[slot_idx]
+  if not snap or not snap.values then return 0 end
+  self:reset_morph()
+  local sent_count = 0
+  for k, v in pairs(snap.values) do
+    local t = snap.targets and snap.targets[k]
+    if t then
+      if self:send_target(t, v, nil) ~= nil then
+        sent_count = sent_count + 1
+      end
+    else
+      local trk, pid = parse_param_key(k)
+      if trk and pid and self.dt2.BY_ID[pid] then
+        if self:send_target({ track = trk, parameter_id = pid }, v, nil) ~= nil then
+          sent_count = sent_count + 1
+        end
+      else
+        self:set_param_state(k, v, true)
+        sent_count = sent_count + 1
+      end
+    end
+  end
+  self.on_change("snapshot_recalled")
+  return sent_count
+end
+
+function Router:clear_snapshot(slot_idx)
+  if not self.snapshots[slot_idx] then return false end
+  self.snapshots[slot_idx] = nil
+  if slot_idx >= 1 then
+    self.dirty = true
+  end
+  if slot_idx == 0 then
+    self:broadcast_sys_feedback("sys.lstsnc")
+  elseif slot_idx >= 1 and slot_idx <= 4 then
+    self:broadcast_sys_feedback("sys.snap_" .. tostring(slot_idx))
+  end
+  if self.morph and self.morph.target_slot == slot_idx then
+    self:reset_morph()
+  end
+  self.on_change("snapshot_cleared")
+  return true
+end
+
+function Router:set_armed(val)
+  local nxt = (val == true)
+  local changed = (self.config.armed ~= nxt)
+  self.config.armed = nxt
+  self:broadcast_sys_feedback("sys.armed")
+  if changed then
+    self.on_change("armed_changed")
+  end
+  return self.config.armed
+end
+
+function Router:set_active_snap_slot(slot)
+  local s = math.floor(tonumber(slot) or 1)
+  if s < 1 then s = 1 elseif s > 4 then s = 4 end
+  local changed = (self.active_snap_slot ~= s)
+  self.active_snap_slot = s
+  self:broadcast_sys_feedback("sys.snap_slot")
+  if changed then
+    self.on_change("snap_slot_changed")
+  end
+  return self.active_snap_slot
+end
+
+-- Records a controller-triggered meta-action event (used by UI for toasts & debounced saves).
+function Router:emit_meta_event(action_id, toast, ok, need_save)
+  self.last_meta_seq = (self.last_meta_seq or 0) + 1
+  self.last_meta_event = {
+    seq = self.last_meta_seq,
+    action = action_id,
+    toast = toast,
+    ok = ok == true,
+    need_save = need_save == true,
+    timestamp_ms = self.now_ms(),
+  }
+  self.on_change("meta_action")
+end
+
+-- Clears stuck button holds, active attractors, and pickup/scale states; optionally recalls LSTSNC.
+function Router:panic_reset(opts)
+  local want_ls = opts and opts.recall_lstsnc == true
+  local restored = 0
+  if self.config.armed and not want_ls then
+    for _, m in ipairs(self.mappings or {}) do
+      for idx, t in ipairs(m.targets or {}) do
+        if t.parameter_id and not meta_engine.is_meta_target(t) then
+          local pkey = (idx == 1) and m.id or (tostring(m.id) .. ":" .. tostring(idx))
+          local prev = self.momentary_prev[pkey]
+          if prev == nil then prev = self.aftertouch_prev[pkey] end
+          if prev ~= nil and self.button_held[pkey] then
+            if self:send_target(t, prev, nil) ~= nil then
+              restored = restored + 1
+            end
+          end
+        end
+      end
+    end
+  end
+  self.attractor_state = {}
+  self.momentary_prev = {}
+  self.aftertouch_prev = {}
+  self.meta_prev = {}
+  self.button_held = {}
+  self.pickup_state = {}
+  self.scale_state = {}
+  self.touch_state = {}
+  self.touch_gate_held = {}
+  self.touch_last_pos = {}
+  self.enc_accum = {}
+  local recalled = 0
+  if want_ls and self.config.armed and self.snapshots and self.snapshots[0] then
+    recalled = self:recall_snapshot(0)
+  end
+  self:reset_morph()
+  self.on_change("panic_reset")
+  return { restored = restored, recalled = recalled }
+end
+
+local function is_discrete_morph_param(pdef)
+  if not pdef then return false end
+  return pdef.kind == "toggle" or pdef.kind == "enum" or pdef.id == "source.sample.slot"
+end
+
+function Router:reset_morph()
+  local m = self.morph
+  if not m then return end
+  local was_nonzero = (m.pos or 0) > 0
+  m.active = false
+  m.pos = 0
+  m.target_slot = nil
+  m.base = nil
+  m.diff_keys = nil
+  m.pending_pos = nil
+  m.pending_opts = nil
+  m.safe_warned = false
+  if was_nonzero then
+    self:broadcast_sys_feedback("sys.morph")
+  end
+end
+
+function Router:apply_morph_now(pos, opts, now)
+  local m = self.morph
+  if not m or not m.diff_keys then return 0 end
+  local curve = (opts and opts.curve) or "linear"
+  local disc_mode = (opts and opts.discrete_mode) or "cont"
+  local origin_source = opts and opts.origin_source or nil
+  local shaped = self.mc.transform_normalized(pos, { curve = curve, invert = false })
+  local sent_count = 0
+
+  for _, entry in ipairs(m.diff_keys) do
+    local next_v = nil
+    if entry.is_discrete then
+      if disc_mode == "all" then
+        next_v = (shaped >= 0.5) and entry.target_v or entry.base_v
+      end
+    else
+      next_v = self.mc.clamp(self.mc.round(entry.base_v + shaped * (entry.target_v - entry.base_v)), 0, 127)
+    end
+    if next_v ~= nil and next_v ~= self.param_state[entry.key] then
+      if self:send_target(entry.target, next_v, origin_source) ~= nil then
+        sent_count = sent_count + 1
+      end
+    end
+  end
+
+  m.last_send_ms = now
+  m.pending_pos = nil
+  m.pending_opts = nil
+  m.pos = pos
+  if pos <= 0 then
+    m.active = false
+    m.base = nil
+    m.diff_keys = nil
+    m.target_slot = nil
+  else
+    m.active = true
+  end
+  self:broadcast_sys_feedback("sys.morph")
+  if sent_count > 0 then
+    self.on_change("morph")
+  end
+  return sent_count
+end
+
+function Router:set_morph(pos, opts)
+  opts = opts or {}
+  local p = self.mc.clamp(tonumber(pos) or 0, 0, 1)
+  local slot = opts.slot
+  if slot == "cur" or slot == nil then
+    slot = self.active_snap_slot or 1
+  end
+  local snap = self.snapshots and self.snapshots[slot]
+  if not snap or not snap.values then
+    return false, "empty"
+  end
+
+  if not self.config.armed then
+    if not self.morph.safe_warned then
+      self.morph.safe_warned = true
+      return false, "safe"
+    end
+    return false, "safe_quiet"
+  end
+  self.morph.safe_warned = false
+
+  local m = self.morph
+  if m.target_slot ~= slot or not m.base or not m.diff_keys then
+    local base = {}
+    local diffs = {}
+    for k, target_v in pairs(snap.values) do
+      local bv = self.param_state[k]
+      if bv ~= nil and bv ~= target_v then
+        local t = snap.targets and snap.targets[k]
+        if not t then
+          local trk, pid = parse_param_key(k)
+          if trk and pid and self.dt2.BY_ID[pid] then
+            t = { track = trk, parameter_id = pid }
+          end
+        end
+        if t and t.parameter_id then
+          local pdef = self.dt2.BY_ID[t.parameter_id]
+          base[k] = bv
+          diffs[#diffs + 1] = {
+            key = k,
+            target = t,
+            base_v = bv,
+            target_v = target_v,
+            is_discrete = is_discrete_morph_param(pdef),
+          }
+        end
+      end
+    end
+    m.target_slot = slot
+    m.base = base
+    m.diff_keys = diffs
+  end
+
+  local now = self.now_ms()
+  local is_edge = (p <= 0 or p >= 1)
+  if (not is_edge) and m.last_send_ms > 0 and (now - m.last_send_ms) < MORPH_MIN_INTERVAL_MS then
+    m.pending_pos = p
+    m.pending_opts = opts
+    m.pos = p
+    m.active = (p > 0)
+    self:broadcast_sys_feedback("sys.morph")
+    return true, "coalesced"
+  end
+
+  self:apply_morph_now(p, opts, now)
+  return true, "sent"
+end
+
+function Router:step_morph(delta_steps, slot, opts)
+  opts = opts or {}
+  opts.slot = slot
+  local cur = (self.morph and self.morph.target_slot == slot) and (self.morph.pos or 0) or 0
+  local next_p = self.mc.clamp(cur + (tonumber(delta_steps) or 0) / 32, 0, 1)
+  return self:set_morph(next_p, opts)
+end
+
+function Router:flush_pending_morph(now)
+  local m = self.morph
+  if not m or m.pending_pos == nil then return false end
+  now = now or self.now_ms()
+  if (now - (m.last_send_ms or 0)) < MORPH_MIN_INTERVAL_MS then
+    return false
+  end
+  if not self.config.armed then
+    m.pending_pos = nil
+    m.pending_opts = nil
+    return false
+  end
+  self:apply_morph_now(m.pending_pos, m.pending_opts or {}, now)
+  return true
+end
+
+function Router:mark_dirty()
+  self.dirty = true
+end
+
+function Router:clear_dirty()
+  self.dirty = false
+end
+
+function Router:add_mapping(spec)
+  local id = self.next_mapping_id
+  self.next_mapping_id = self.next_mapping_id + 1
+  local mapping = clone_mapping(spec, id, self.dt2)
+  if not spec.name or spec.name == "" then
+    mapping.name = self:build_mapping_name(mapping.targets)
+  end
+  self.mappings[#self.mappings + 1] = mapping
+  self.pickup_state[mapping.id] = nil
+  self.dirty = true
+  self.on_change("mapping_added")
+  return mapping
+end
+
+function Router:clone_mapping_copy(m)
+  if not m then return nil end
+  return clone_mapping(m, m.id, self.dt2)
+end
+
+function Router:replace_mapping(index, spec)
+  local existing = self.mappings[index]
+  if not existing or not spec then return nil end
+  self:clear_mapping_runtime(existing)
+  local mapping = clone_mapping(spec, existing.id, self.dt2)
+  if not spec.name or spec.name == "" then
+    mapping.name = self:build_mapping_name(mapping.targets)
+  end
+  self.mappings[index] = mapping
+  self.dirty = true
+  self.on_change("mapping_updated")
+  return mapping
+end
+
+function Router:clear_mapping_runtime(m)
+  mode_engine.clear_mapping_runtime(self, m)
+end
+
+function Router:clear_feedback_runtime(rule)
+  feedback_engine.clear_rule_runtime(self, rule)
+end
+
+function Router:delete_mapping(index)
+  local m = self.mappings[index]
+  if not m then return false end
+  self:stop_learn()
+  self:clear_mapping_runtime(m)
+  self.mru_times[m.id] = nil
+  self.mru_seq[m.id] = nil
+  table.remove(self.mappings, index)
+  self.dirty = true
+  self.on_change("mapping_deleted")
+  return true
+end
+
+function Router:toggle_mapping(index)
+  local m = self.mappings[index]
+  if not m then return false end
+  m.enabled = not m.enabled
+  if not m.enabled then
+    self:clear_mapping_runtime(m)
+  end
+  self.dirty = true
+  self.on_change("mapping_toggled")
+  return true
+end
+
+function Router:build_feedback_name(rule)
+  if not rule then return "Feedback" end
+  local src_s = self:format_target(rule.source)
+  local primary = (rule.dests and rule.dests[1]) or rule.dest
+  local dst_s = self.mc.format_source_compact(primary)
+  local base = src_s .. ">" .. dst_s
+  if rule.dests and #rule.dests > 1 then
+    return base .. " +" .. (#rule.dests - 1)
+  end
+  return base
+end
+
+function Router:add_feedback_rule(spec)
+  local id = self.next_feedback_id
+  self.next_feedback_id = self.next_feedback_id + 1
+  local rule = clone_feedback_rule(spec, id, self.dt2)
+  if not spec.name or spec.name == "" then
+    rule.name = self:build_feedback_name(rule)
+  end
+  self.feedback_rules[#self.feedback_rules + 1] = rule
+  self.dirty = true
+  self.on_change("feedback_added")
+  return rule
+end
+
+function Router:clone_feedback_copy(rule)
+  if not rule then return nil end
+  return clone_feedback_rule(rule, rule.id, self.dt2)
+end
+
+function Router:replace_feedback_rule(index, spec)
+  local existing = self.feedback_rules[index]
+  if not existing or not spec then return nil end
+  self:clear_feedback_runtime(existing)
+  local rule = clone_feedback_rule(spec, existing.id, self.dt2)
+  if not spec.name or spec.name == "" then
+    rule.name = self:build_feedback_name(rule)
+  end
+  self.feedback_rules[index] = rule
+  self.dirty = true
+  self.on_change("feedback_updated")
+  return rule
+end
+
+function Router:delete_feedback_rule(index)
+  local rule = self.feedback_rules[index]
+  if not rule then return false end
+  self:stop_learn()
+  self:clear_feedback_runtime(rule)
+  table.remove(self.feedback_rules, index)
+  self.dirty = true
+  self.on_change("feedback_deleted")
+  return true
+end
+
+function Router:toggle_feedback_rule(index)
+  local rule = self.feedback_rules[index]
+  if not rule then return false end
+  rule.enabled = not rule.enabled
+  self.dirty = true
+  self.on_change("feedback_toggled")
+  return true
+end
+
+function Router:load_profile_data(data)
+  self:stop_learn()
+  self.mappings = {}
+  self.feedback_rules = {}
+  self.snapshots = {}
+  self.pickup_state = {}
+  self.scale_state = {}
+  self.touch_state = {}
+  self.touch_gate_held = {}
+  self.touch_last_pos = {}
+  self.enc_accum = {}
+  self.button_held = {}
+  self.momentary_prev = {}
+  self.aftertouch_prev = {}
+  self.meta_prev = {}
+  self.attractor_state = {}
+  self.last_ctrl_norm = {}
+  self.touch_state = {}
+  self.touch_gate_held = {}
+  self.touch_last_pos = {}
+  self.feedback_lit_notes = {}
+  self.feedback_activity = {}
+  self.mru_slots = {}
+  self.mru_times = {}
+  self.mru_seq = {}
+  local max_id = 0
+
+  for _, raw in ipairs((data and data.mappings) or {}) do
+    if raw.source and raw.targets and #raw.targets > 0 then
+      local valid_targets = {}
+      for _, t in ipairs(raw.targets) do
+        if t.parameter_id == nil or self.dt2.BY_ID[t.parameter_id] or meta_engine.BY_ID[t.parameter_id] then
+          valid_targets[#valid_targets + 1] = clone_target(t, self.dt2)
+        end
+      end
+      if #valid_targets > 0 then
+        local m = clone_mapping({
+          id = raw.id or (max_id + 1),
+          name = raw.name,
+          enabled = raw.enabled,
+          snap_include = raw.snap_include,
+          source = raw.source,
+          targets = valid_targets,
+        }, nil, self.dt2)
+        if not m.name or m.name == "" then
+          m.name = self:build_mapping_name(m.targets)
+        end
+        if m.id > max_id then max_id = m.id end
+        self.mappings[#self.mappings + 1] = m
+      end
+    end
+  end
+  self.next_mapping_id = max_id + 1
+
+  local max_fb_id = 0
+  for _, raw_fb in ipairs((data and data.feedback_rules) or {}) do
+      local has_dest = (raw_fb.dest ~= nil) or (type(raw_fb.dests) == "table" and #raw_fb.dests > 0)
+      local valid_src = raw_fb.source and (self.dt2.BY_ID[raw_fb.source.parameter_id] or meta_engine.SYS_BY_ID[raw_fb.source.parameter_id])
+      if valid_src and has_dest then
+        local r = clone_feedback_rule({
+          id = raw_fb.id or (max_fb_id + 1),
+          name = raw_fb.name,
+          enabled = raw_fb.enabled,
+          source = raw_fb.source,
+          dest = raw_fb.dest,
+          dests = raw_fb.dests,
+          fb_mode = raw_fb.fb_mode,
+          min = raw_fb.min,
+          max = raw_fb.max,
+          out_val = raw_fb.out_val,
+          threshold = raw_fb.threshold,
+          on_color = raw_fb.on_color,
+          off_color = raw_fb.off_color,
+          invert = raw_fb.invert,
+        }, nil, self.dt2)
+        if not r.name or r.name == "" then
+          r.name = self:build_feedback_name(r)
+        end
+        if r.id > max_fb_id then max_fb_id = r.id end
+        self.feedback_rules[#self.feedback_rules + 1] = r
+      end
+    end
+    self.next_feedback_id = max_fb_id + 1
+
+  if data and type(data.snapshots) == "table" then
+    for idx, raw_snap in pairs(data.snapshots) do
+      local si = tonumber(idx)
+      if si and type(raw_snap) == "table" and type(raw_snap.values) == "table" then
+        local vals, tgts, cnt = {}, {}, 0
+        for k, v in pairs(raw_snap.values) do
+          vals[k] = tonumber(v) or 0
+          cnt = cnt + 1
+        end
+        if type(raw_snap.targets) == "table" then
+          for k, t in pairs(raw_snap.targets) do
+            if self.dt2.BY_ID[t.parameter_id] then
+              tgts[k] = clone_target(t)
+            end
+          end
+        end
+        self.snapshots[si] = { values = vals, targets = tgts, count = cnt, ts = raw_snap.ts or 0 }
+      end
+    end
+  end
+
+  self.dirty = false
+  self:reset_morph()
+  self:resolve_port_bindings()
+  self:refresh_all_feedback()
+  self.on_change("profile_loaded")
+end
+
+-- Rebinds controller port indices by saved device name when USB enumeration order changes.
+function Router:resolve_port_bindings()
+  if not self.port_name then return false end
+  local by_name = {}
+  for p = 1, 16 do
+    if p ~= self.config.dt2_port then
+      local name = self.port_name(p)
+      if name and name ~= "" and name ~= "none" and not by_name[name] then
+        by_name[name] = p
+      end
+    end
+  end
+  local changed = false
+  for _, m in ipairs(self.mappings or {}) do
+    local s = m.source
+    if s and s.port_name and by_name[s.port_name] and s.port ~= by_name[s.port_name] then
+      s.port = by_name[s.port_name]
+      changed = true
+    end
+  end
+  for _, rule in ipairs(self.feedback_rules or {}) do
+    for _, d in ipairs(rule.dests or {}) do
+      if d.port_name and by_name[d.port_name] and d.port ~= by_name[d.port_name] then
+        d.port = by_name[d.port_name]
+        changed = true
+      end
+    end
+    if rule.dest and rule.dest.port_name and by_name[rule.dest.port_name] then
+      rule.dest.port = by_name[rule.dest.port_name]
+    end
+  end
+  return changed
+end
+
+function Router:validate_profile_data(data)
+  return profile_validator.validate(data, {
+    dt2_params = self.dt2,
+    midi_core = self.mc,
+    meta_engine = meta_engine,
+    max_snap_params = M.MAX_SNAP_PARAMS,
+  })
+end
+
+function Router:export_profile_data()
+  local out = { schema = 2, mappings = {}, feedback_rules = {}, snapshots = {} }
+  for i, m in ipairs(self.mappings) do
+    out.mappings[i] = clone_mapping(m)
+  end
+  for i, r in ipairs(self.feedback_rules) do
+    out.feedback_rules[i] = clone_feedback_rule(r)
+  end
+  for si, snap in pairs(self.snapshots or {}) do
+    if type(si) == "number" and si >= 1 then
+      local vals, tgts = {}, {}
+      for k, v in pairs(snap.values or {}) do vals[k] = v end
+      for k, t in pairs(snap.targets or {}) do tgts[k] = clone_target(t) end
+      out.snapshots[si] = { values = vals, targets = tgts, count = snap.count or 0, ts = snap.ts or 0 }
+    end
+  end
+  return out
+end
+
+function Router:apply_config(cfg)
+  if not cfg then return end
+  for k, v in pairs(cfg) do
+    if k == "track_channels" and type(v) == "table" then
+      local tc = default_track_channels()
+      for t = 1, 16 do
+        local ch = tonumber(v[t])
+        if ch and ch >= 0 and ch <= 16 then
+          tc[t] = math.floor(ch)
+        end
+      end
+      self.config.track_channels = tc
+    elseif k == "dt2_port" or k == "sync_slot" then
+      -- Ignore stale saved port indices or legacy manual sync_slot (DT2 reports active slot via 0x54/0x58/0x5A).
+    elseif k == "active_profile" or self.config[k] ~= nil then
+      self.config[k] = v
+    end
+  end
+  self:ensure_dt2_port()
+  self:broadcast_sys_feedback("sys.armed")
+end
+
+function Router:export_config()
+  local out = {}
+  for k, v in pairs(self.config) do
+    if k == "track_channels" and type(v) == "table" then
+      local tc = {}
+      for t = 1, 16 do tc[t] = v[t] end
+      out.track_channels = tc
+    else
+      out[k] = v
+    end
+  end
+  return out
+end
+
+function Router:is_echo(port_id, bytes)
+  return feedback_engine.is_echo(self, port_id, bytes)
+end
+
+function Router:record_echo(port_id, bytes)
+  feedback_engine.record_echo(self, port_id, bytes)
+end
+
+function Router:disarm_pickups_for(key, except_pkey)
+  mode_engine.disarm_pickups_for(self, key, except_pkey)
+end
+
+function Router:send_feedback_rule(rule, value, origin_source)
+  return feedback_engine.send_rule(self, rule, value, origin_source)
+end
+
+function Router:refresh_all_feedback()
+  return feedback_engine.refresh_all(self)
+end
+
+function Router:broadcast_feedback(key, value, origin_source)
+  feedback_engine.broadcast(self, key, value, origin_source)
+end
+
+function Router:broadcast_sys_feedback(state_id)
+  feedback_engine.broadcast_sys(self, state_id)
+end
+
+function Router:set_param_state(key, value, propagate_feedback)
+  local v = self.mc.clamp(self.mc.round(value), 0, 127)
+  if self.param_state[key] == v then return end
+  self.param_state[key] = v
+  self:disarm_pickups_for(key)
+  if propagate_feedback then
+    self:broadcast_feedback(key, v, nil)
+  end
+end
+
+function Router:is_target_track_syncing(target)
+  local syncing = tonumber(self.active_track_syncing)
+  if not syncing or not target or not target.parameter_id then return false end
+  local param = self.dt2.BY_ID[target.parameter_id]
+  if param and param.is_fx then return false end
+  if target.track == "current" or target.track == "auto" then return true end
+  return tonumber(target.track) == syncing
+end
+
+function Router:send_target(target, value, origin_source, owner_pkey)
+  if self:is_target_track_syncing(target) then return nil end
+  local channel, param = self:resolve_target_channel(target)
+  if not channel or not param then return nil end
+  local v = self.dt2.clamp_value(param, self.mc.round(value))
+  if not self.config.armed then
+    return v, param
+  end
+  local key = self:state_key(target)
+  local prev = self.param_state[key]
+  self.param_state[key] = v
+  self:disarm_pickups_for(key, owner_pkey)
+  self.send_midi(self.config.dt2_port, self.mc.cc_message(channel, param.cc, v))
+  if prev ~= v then
+    self:broadcast_feedback(key, v, origin_source)
+  end
+  return v, param
+end
+
+function Router:route_mapping(mapping, event)
+  mode_engine.route_mapping(self, mapping, event)
+end
+
+function Router:start_learn(on_capture, opts)
+  self.learn.active = true
+  self.learn.keep_active = false
+  self.learn.detect_relative = (opts and opts.detect_relative == true)
+  self.learn.gate_learn = (opts and opts.gate_learn == true)
+  self.learn.on_capture = on_capture
+  self.learn.on_dt2 = nil
+  self.learn.audition_target = nil
+  self.learn.audition_source = nil
+  self.learn.rel_samples = {}
+  self.learn.rel_suggestion = nil
+  self.learn.probe_event = nil
+  self.learn.probe_deadline = nil
+  self.last_dt2_raw_event = nil
+  self.on_change("learn_started")
+end
+
+function Router:start_dt2_learn(on_dt2)
+  self.learn.active = true
+  self.learn.keep_active = false
+  self.learn.on_capture = nil
+  self.learn.on_dt2 = on_dt2
+  self.learn.audition_target = nil
+  self.learn.audition_source = nil
+  self.learn.rel_samples = {}
+  self.learn.rel_suggestion = nil
+  self.last_dt2_raw_event = nil
+  self.on_change("learn_started")
+end
+
+function Router:start_two_way_learn(opts)
+  opts = opts or {}
+  self.learn.active = true
+  self.learn.keep_active = true
+  self.learn.on_capture = opts.on_ctrl
+  self.learn.on_dt2 = opts.on_dt2
+  self.learn.audition_target = nil
+  self.learn.audition_source = nil
+  self.learn.rel_samples = {}
+  self.learn.rel_suggestion = nil
+  self.last_dt2_raw_event = nil
+  self.on_change("learn_started")
+end
+
+function Router:stop_learn()
+  self.learn.active = false
+  self.learn.keep_active = false
+  self.learn.detect_relative = false
+  self.learn.on_capture = nil
+  self.learn.on_dt2 = nil
+  self.learn.audition_target = nil
+  self.learn.audition_source = nil
+  self.learn.rel_samples = {}
+  self.learn.rel_suggestion = nil
+  self.learn.probe_event = nil
+  self.learn.probe_deadline = nil
+  self.on_change("learn_stopped")
+end
+
+function Router:finish_learn_probe(enc_fmt)
+  local l = self.learn
+  if not l.active or not l.probe_event then return false end
+  local evt = l.probe_event
+  evt.enc_fmt = enc_fmt
+  local cb = l.on_capture
+  l.active = false
+  l.detect_relative = false
+  l.on_capture = nil
+  l.probe_event = nil
+  l.probe_deadline = nil
+  l.rel_samples = {}
+  l.rel_suggestion = enc_fmt
+  if cb then cb(evt) end
+  self.on_change("learn_captured")
+  return true
+end
+
+function Router:set_audition(target, mode, source)
+  self.learn.audition_target = target
+  self.learn.audition_mode = mode or "absolute"
+  if source ~= nil then
+    self.learn.audition_source = source
+  end
+end
+
+function Router:get_sysex_stream_spec(family, dump_type, slot)
+  return dt2_sync.get_sysex_stream_spec(self, family, dump_type, slot)
+end
+
+function Router:handle_dt2_sysex(frame)
+  dt2_sync.handle_sysex(self, frame)
+end
+
+function Router:is_sysex_rx_active()
+  return self.sysex_parser ~= nil and self.sysex_parser:is_active()
+end
+
+function Router:handle_dt2_midi(bytes)
+  if not bytes or #bytes == 0 then return end
+  -- SysEx framing (can span multiple packets or arrive alongside leading realtime bytes)
+  local has_syx_start = false
+  if self.sysex_parser.buffer == nil then
+    for i = 1, #bytes do
+      local b = bytes[i]
+      if b == 0xF0 then
+        has_syx_start = true
+        break
+      elseif b < 0xF8 then
+        break
+      end
+    end
+  end
+  local in_sysex = has_syx_start or (self.sysex_parser.buffer ~= nil)
+  if in_sysex then
+    dt2_sync.on_sysex_rx_activity(self, #bytes)
+    local frames, leftover = self.sysex_parser:push(bytes)
+    for _, frame in ipairs(frames) do
+      self:handle_dt2_sysex(frame)
+    end
+    if not leftover or #leftover == 0 then
+      return
+    end
+    bytes = leftover
+  end
+
+  local event = self:get_decoder(self.config.dt2_port):decode(bytes)
+  if not event or event.type == "realtime" or event.type == "other" then return end
+
+  self.last_dt2_midi_at = self.now_ms()
+
+  if event.type ~= "noteoff" then
+    self.last_dt2_raw_event = {
+      port = self.config.dt2_port,
+      type = event.type,
+      channel = event.channel,
+      number = event.number,
+      value = event.value,
+      timestamp_ms = self.now_ms(),
+    }
+    if self.learn.active then
+      self.on_change("dt2_during_learn")
+    end
+  end
+
+  if event.type == "program" and self.config.sync_on_pc then
+    self.last_sync_slot = event.value
+    self.pending_pc_sync_at = self.now_ms() + PC_SYNC_DEBOUNCE_MS
+    return
+  end
+
+  if event.type == "cc" or event.type == "nrpn" then
+    local val7 = event.type == "nrpn" and ((event.value >> 7) & 0x7F) or event.value
+    local fx_map = event.type == "nrpn" and self.dt2.BY_FX_NRPN or self.dt2.BY_FX_CC
+    local trk_map = event.type == "nrpn" and self.dt2.BY_TRACK_NRPN or self.dt2.BY_TRACK_CC
+    local learned_target = nil
+
+    if self.config.fx_channel and event.channel == self.config.fx_channel then
+      local fx_list = fx_map[event.number]
+      if fx_list then
+        for _, param in ipairs(fx_list) do
+          local norm_val = (param.kind == "toggle") and (val7 > 0 and 1 or 0) or self.dt2.clamp_value(param, val7)
+          self:set_param_state("FX:" .. param.id, norm_val, true)
+        end
+        if fx_list[1] then
+          learned_target = { track = "fx", parameter_id = fx_list[1].id, param = fx_list[1], value = val7 }
+        end
+      end
+    end
+
+    local trk_list = trk_map[event.number]
+    if trk_list then
+      local mapped_tracks = self:tracks_for_channel(event.channel)
+      for _, t in ipairs(mapped_tracks) do
+        for _, param in ipairs(trk_list) do
+          local norm_val = (param.kind == "toggle") and (val7 > 0 and 1 or 0) or self.dt2.clamp_value(param, val7)
+          self:set_param_state(tostring(t) .. ":" .. param.id, norm_val, true)
+        end
+      end
+      if not learned_target and #mapped_tracks > 0 and trk_list[1] then
+        learned_target = { track = mapped_tracks[1], parameter_id = trk_list[1].id, param = trk_list[1], value = val7 }
+      end
+    end
+
+    if self.config.auto_channel and event.channel == self.config.auto_channel and trk_list then
+      local at = tonumber(self.active_track)
+      for _, param in ipairs(trk_list) do
+        local norm_val = (param.kind == "toggle") and (val7 > 0 and 1 or 0) or self.dt2.clamp_value(param, val7)
+        self:set_param_state("AUTO:" .. param.id, norm_val, true)
+        if at and at >= 1 and at <= 16 then
+          self:set_param_state(tostring(at) .. ":" .. param.id, norm_val, true)
+        end
+      end
+      if not learned_target and trk_list[1] then
+        learned_target = { track = "auto", parameter_id = trk_list[1].id, param = trk_list[1], value = val7 }
+      end
+    end
+
+    if self.learn.active and self.learn.on_dt2 and learned_target then
+      local cb = self.learn.on_dt2
+      if not self.learn.keep_active then
+        self.learn.active = false
+        self.learn.on_dt2 = nil
+      end
+      cb(learned_target)
+      self.on_change("learn_captured")
+    end
+    self.on_change("dt2_cc")
+  end
+end
+
+local function should_passthrough(mode, event_type)
+  if mode == "all" then return true end
+  if mode == "notes" then
+    return event_type == "note"
+      or event_type == "noteoff"
+      or event_type == "pitchbend"
+      or event_type == "channel-pressure"
+      or event_type == "poly-pressure"
+  end
+  return false
+end
+
+function Router:has_nrpn_mapping(port_id)
+  for _, m in ipairs(self.mappings) do
+    if m.enabled and m.source.type == "nrpn"
+      and (m.source.port == nil or tonumber(m.source.port) == tonumber(port_id)) then
+      return true
+    end
+  end
+  return false
+end
+
+function Router:find_mappings_by_source(source)
+  local hits = {}
+  if not source then return hits end
+  for idx, m in ipairs(self.mappings) do
+    if tonumber(m.source.port) == tonumber(source.port)
+      and m.source.type == source.type
+      and tonumber(m.source.channel) == tonumber(source.channel)
+      and tonumber(m.source.number) == tonumber(source.number) then
+      hits[#hits + 1] = idx
+    end
+  end
+  return hits
+end
+
+function Router:list_connected_controllers()
+  local list = {}
+  for p = 1, 16 do
+    if p ~= self.config.dt2_port then
+      local name = self.port_name(p)
+      if name and name ~= "none" and name ~= "" then
+        list[#list + 1] = { port = p, name = name }
+      end
+    end
+  end
+  return list
+end
+
+-- Returns true if any target in `m` is an actively held `aftertouch` mapping.
+function Router:mapping_has_active_aftertouch(m)
+  if not m or not m.targets then return false end
+  for idx, t in ipairs(m.targets) do
+    local mode = t.mode or m.source.mode or "absolute"
+    if mode == "aftertouch" then
+      local pkey = (idx == 1) and m.id or (tostring(m.id) .. ":" .. tostring(idx))
+      if self.button_held[pkey] then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- Matches poly/channel pressure events against an actively held aftertouch mapping.
+function Router:matches_aftertouch_pressure(port_id, event, m)
+  if not m or not m.source or not m.source.type or m.source.type == "none" or not self.mc.is_pressure_event(event) then
+    return false
+  end
+  if m.source.type == event.type then
+    return false
+  end
+  if m.source.port ~= nil and tonumber(m.source.port) ~= tonumber(port_id) then
+    return false
+  end
+  if tonumber(event.channel) ~= tonumber(m.source.channel) then
+    return false
+  end
+  if event.type == "poly-pressure" then
+    if m.source.type ~= "note" or tonumber(event.number) ~= tonumber(m.source.number) then
+      return false
+    end
+  end
+  return self:mapping_has_active_aftertouch(m)
+end
+
+-- Processes an incoming MIDI packet from `port_id`.
+-- Returns true if the message was consumed by greipr (useful for mod .event chaining).
+function Router:on_midi(port_id, bytes)
+  if not bytes or #bytes == 0 then return false end
+  if #bytes == 1 and bytes[1] >= 0xF8 then
+    -- Single realtime byte (clock / active sensing): ignore without lighting up UI.
+    return false
+  end
+
+  if bytes[1] < 0xF8 then
+    self.port_activity[port_id] = self.now_ms()
+  end
+
+  if port_id == self.config.dt2_port then
+    self:handle_dt2_midi(bytes)
+    return false
+  end
+  if bytes[1] >= 0xF8 then
+    return false
+  end
+
+  if self:is_echo(port_id, bytes) then
+    return true
+  end
+
+  local event = self:get_decoder(port_id):decode(bytes)
+  if event == nil then
+    -- Incomplete NRPN prefix (CC 99 / CC 98): forward raw when passthrough=all and no NRPN learn/mapping uses it
+    if not self.learn.active and not self:has_nrpn_mapping(port_id)
+      and self.config.armed and self.config.passthrough == "all" then
+      self.send_midi(self.config.dt2_port, bytes)
+    end
+    return false
+  end
+  if event.type == "other" then
+    return false
+  end
+
+  if event.type ~= "noteoff" then
+    self.last_raw_event = {
+      port = port_id,
+      type = event.type,
+      channel = event.channel,
+      number = event.number,
+      value = event.value,
+      normalized = event.normalized,
+    }
+  end
+
+  -- Active MIDI Learn capture
+  if self.learn.active and event.type ~= "noteoff" and self.learn.on_capture then
+    local captured = {
+      port = port_id,
+      type = event.type,
+      channel = event.channel,
+      number = event.number,
+      value = event.value,
+      normalized = event.normalized,
+    }
+    if not self.learn.keep_active then
+      if self.learn.detect_relative then
+        local pe = self.learn.probe_event
+        local same_cc = pe and event.type == "cc" and pe.type == "cc"
+          and pe.port == port_id and pe.channel == event.channel and pe.number == event.number
+        if (not self.learn.gate_learn) and pe and (not same_cc) and pe.port == port_id and pe.channel == event.channel then
+          -- Detect paired Touchstrip (Gate + Position CC) arriving together on the same port/channel
+          local gate_evt, pos_evt
+          if event.type == "cc" and (pe.type ~= "cc" or pe.value == 127 or pe.value == 0) then
+            gate_evt, pos_evt = pe, captured
+          elseif pe.type == "cc" and event.type ~= "cc" then
+            gate_evt, pos_evt = captured, pe
+          end
+          if gate_evt and pos_evt and gate_evt.type ~= "nrpn" then
+            pos_evt.type = "touch"
+            pos_evt.enc_fmt = nil
+            pos_evt.gate_type = gate_evt.type
+            pos_evt.gate_channel = gate_evt.channel
+            pos_evt.gate_number = gate_evt.number
+            self.learn.probe_event = pos_evt
+            self:finish_learn_probe(nil)
+            return true
+          end
+        end
+        if event.type == "cc" then
+          if not pe or not same_cc then
+            if self.mc.is_relative_candidate(event.value) then
+              self.learn.probe_event = captured
+              self.learn.rel_samples = { event.value }
+              self.learn.probe_deadline = self.now_ms() + LEARN_REL_PROBE_MS
+              self.on_change("learn_probing")
+              return true
+            end
+          else
+            local s = self.learn.rel_samples
+            s[#s + 1] = event.value
+            self.learn.probe_deadline = self.now_ms() + LEARN_REL_PROBE_MS
+            local sug = self.mc.suggest_relative_mode(s)
+            if sug then
+              self:finish_learn_probe(sug)
+              return true
+            elseif #s >= 4 or not self.mc.is_relative_candidate(event.value) then
+              self:finish_learn_probe(nil)
+              return true
+            end
+            return true
+          end
+        end
+      end
+      self.learn.active = false
+      self.learn.detect_relative = false
+      self.learn.probe_event = nil
+      self.learn.probe_deadline = nil
+      local cb = self.learn.on_capture
+      self.learn.on_capture = nil
+      self.learn.rel_samples = event.type == "cc" and { event.value } or {}
+      self.learn.rel_suggestion = nil
+      if cb then cb(captured) end
+    else
+      if event.type == "cc" then
+        local s = self.learn.rel_samples
+        s[#s + 1] = event.value
+        if #s > 6 then table.remove(s, 1) end
+        self.learn.rel_suggestion = self.mc.suggest_relative_mode(s)
+      end
+      self.learn.on_capture(captured)
+      if self.learn.audition_target and self.learn.audition_source
+        and self.mc.matches_source(port_id, event, self.learn.audition_source) then
+        local temp_mapping = {
+          id = -1,
+          enabled = true,
+          feedback = false,
+          source = {
+            port = port_id,
+            type = event.type,
+            channel = event.channel,
+            number = event.number,
+            mode = self.learn.audition_mode or "absolute",
+          },
+          targets = { self.learn.audition_target },
+        }
+        self:route_mapping(temp_mapping, event)
+      end
+    end
+    self.on_change("learn_captured")
+    return true
+  end
+
+  -- Live audition while picking target in Quick Learn (filtered strictly to learned source)
+  if self.learn.audition_target and event.type ~= "noteoff" then
+    if not self.learn.audition_source or self.mc.matches_source(port_id, event, self.learn.audition_source) then
+      if event.type == "cc" then
+        local samples = self.learn.rel_samples
+        samples[#samples + 1] = event.value
+        if #samples > 6 then table.remove(samples, 1) end
+        self.learn.rel_suggestion = self.mc.suggest_relative_mode(samples)
+      end
+      local temp_mapping = {
+        id = -1,
+        enabled = true,
+        feedback = false,
+        source = {
+          port = port_id,
+          type = event.type,
+          channel = event.channel,
+          number = event.number,
+          mode = self.learn.audition_mode or "absolute",
+        },
+        targets = { self.learn.audition_target },
+      }
+      self:route_mapping(temp_mapping, event)
+      self.on_change("audition")
+      return true
+    end
+  end
+
+  -- Match configured mappings
+  local matched = false
+  local last_matched_idx = nil
+  for idx, m in ipairs(self.mappings) do
+    if m.enabled and (self.mc.matches_source(port_id, event, m.source) or self:matches_aftertouch_pressure(port_id, event, m)) then
+      matched = true
+      last_matched_idx = idx
+      event.port = port_id
+      self:route_mapping(m, event)
+    end
+  end
+
+  if matched then
+    self.last_routed_mapping_idx = last_matched_idx
+    self.last_routed_event = event
+    self.last_routed_seq = (self.last_routed_seq or 0) + 1
+    if self.last_activity and last_matched_idx then
+      self.last_activity.mapping_index = last_matched_idx
+    end
+    self.on_change("routed")
+    return true
+  end
+
+  -- Unmapped message passthrough to Digitakt II
+  if self.config.armed and should_passthrough(self.config.passthrough, event.type) then
+    self.send_midi(self.config.dt2_port, bytes)
+    return false
+  end
+
+  return false
+end
+
+function Router:take_msg_id() return dt2_sync.take_msg_id(self) end
+function Router:send_api_request(api_id, retries, cb) return dt2_sync.send_api_request(self, api_id, retries, cb) end
+function Router:request_identify() dt2_sync.request_identify(self) end
+function Router:collect_sync_targets() return dt2_sync.collect_sync_targets(self) end
+function Router:dispatch_pending_sync(now) dt2_sync.dispatch_pending_sync(self, now) end
+function Router:retry_pending_sync(now) return dt2_sync.retry_pending_sync(self, now) end
+function Router:tick_attractors() return mode_engine.tick_attractors(self) end
+function Router:fail_pending_sync(now, msg, flash_ms, ev) dt2_sync.fail_pending_sync(self, now, msg, flash_ms, ev) end
+function Router:check_timeouts() dt2_sync.check_timeouts(self) end
+
+function Router:needs_snapshot_sync()
+  local rf = self.config.rel_fallback
+  for _, m in ipairs(self.mappings) do
+    if m.enabled then
+      local is_rel_src = self.mc.is_relative_src(m.source)
+      local targets = m.targets or {}
+      local all_meta = (#targets > 0)
+      for _, t in ipairs(targets) do
+        if not meta_engine.is_meta_target(t) then
+          all_meta = false
+          if mode_engine.mode_needs_sync(self.mc, t.mode or m.source.mode, rf, is_rel_src, t) then return true end
+        end
+      end
+      if not all_meta and mode_engine.mode_needs_sync(self.mc, m.source.mode, rf, is_rel_src) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+function Router:apply_dt2_settings_frame(frame) return dt2_sync.apply_settings_frame(self, frame) end
+function Router:get_dt2_diagnostics() return dt2_sync.get_diagnostics(self) end
+function Router:request_settings(opts) return dt2_sync.request_settings(self, opts) end
+function Router:maybe_startup_sync(opts) return dt2_sync.maybe_startup_sync(self, opts) end
+function Router:run_startup_check() return dt2_sync.run_startup_check(self) end
+function Router:request_snapshot(slot, opts) dt2_sync.request_snapshot(self, slot, opts) end
+function Router:sync_targets(targets, opts) return dt2_sync.sync_target_list(self, targets, opts) end
+
+local function is_dt_name(name)
+  return type(name) == "string" and string.find(string.lower(name), "digitakt", 1, true) ~= nil
+end
+
+function Router:auto_detect_dt2_port()
+  for p = 1, 16 do
+    if is_dt_name(self.port_name(p)) then
+      self.config.dt2_port = p
+      return p
+    end
+  end
+  if self.find_dt2_port then
+    local fallback = self.find_dt2_port()
+    if fallback then
+      self.config.dt2_port = fallback
+      return fallback
+    end
+  end
+  return nil
+end
+
+function Router:is_dt2_connected()
+  local cur = self.config.dt2_port
+  if cur and is_dt_name(self.port_name(cur)) then
+    return true, cur
+  end
+  local detected = self:auto_detect_dt2_port()
+  if detected then
+    return true, detected
+  end
+  return false, nil
+end
+
+function Router:ensure_dt2_port()
+  local cur = self.config.dt2_port
+  if cur and cur <= 16 and is_dt_name(self.port_name(cur)) then
+    self.boot_no_dt2 = false
+    self:resolve_port_bindings()
+    return cur
+  end
+  local detected = self:auto_detect_dt2_port()
+  if detected then
+    self.boot_no_dt2 = false
+    self:resolve_port_bindings()
+    return detected
+  end
+  self.config.dt2_port = self.config.dt2_port or 1
+  self:resolve_port_bindings()
+  return self.config.dt2_port
+end
+
+return M
