@@ -123,12 +123,10 @@ M.SOURCE_MODES = {
   "pickup",
   "absolute",
   "scale",
-  "touch",
+  "glide",
   "toggle",
   "set",
   "nudge",
-  "attractor",
-  "aftertouch",
 }
 
 M.REL_FORMATS = {
@@ -148,17 +146,8 @@ M.NOTE_MODES = {
   "toggle",
   "set",
   "nudge",
-  "attractor",
-  "aftertouch",
+  "glide",
   "absolute",
-}
-
-M.TOUCH_MODES = {
-  "touch",
-  "absolute",
-  "attractor",
-  "set",
-  "toggle",
 }
 
 M.TOUCH_GATE_TYPES = {
@@ -188,7 +177,7 @@ M.MODE_SHORT = {
   ["absolute"]        = "abs",
   ["pickup"]          = "pck",
   ["scale"]           = "scl",
-  ["touch"]           = "tch",
+  ["glide"]           = "gld",
   ["twos-complement"] = "r2c",
   ["binary-offset"]   = "rbo",
   ["sign-magnitude"]  = "rsm",
@@ -196,8 +185,6 @@ M.MODE_SHORT = {
   ["toggle"]          = "tog",
   ["set"]             = "set",
   ["nudge"]           = "ndg",
-  ["attractor"]       = "atr",
-  ["aftertouch"]      = "aft",
 }
 
 function M.is_button_mode(mode)
@@ -206,8 +193,8 @@ function M.is_button_mode(mode)
     or mode == "momentary"
     or mode == "trigger"
     or mode == "nudge"
+    or mode == "glide"
     or mode == "attractor"
-    or mode == "aftertouch"
 end
 
 function M.is_pressure_event(event)
@@ -260,23 +247,12 @@ function M.suggest_relative_mode(samples)
   return nil
 end
 
-function M.is_touch_src(source)
-  return source ~= nil and source.type == "touch"
-end
-
 function M.has_gate(source)
   return source ~= nil and source.gate_type ~= nil and source.gate_type ~= "none"
 end
 
 function M.has_ext_gate(source)
   return source ~= nil and source.gate_type ~= nil and source.gate_type ~= "none" and source.gate_type ~= "timeout"
-end
-
-function M.matches_touch_pos(port_id, event, source)
-  if not event or not source or source.type ~= "touch" then return false end
-  if source.port ~= nil and tonumber(source.port) ~= tonumber(port_id) then return false end
-  if not source.channel or tonumber(event.channel) ~= tonumber(source.channel) then return false end
-  return event.type == "cc" and tonumber(event.number) == tonumber(source.number)
 end
 
 function M.matches_touch_gate(port_id, event, source)
@@ -315,9 +291,6 @@ function M.matches_source(port_id, event, source)
   end
   if M.matches_touch_gate(port_id, event, source) then
     return true
-  end
-  if source.type == "touch" then
-    return M.matches_touch_pos(port_id, event, source)
   end
   if source.port ~= nil and tonumber(source.port) ~= tonumber(port_id) then
     return false
@@ -371,7 +344,7 @@ function M.nudge_value(current, min_v, max_v, step, invert, cycle)
 end
 
 -- Computes shaped integer value along [start_val -> goal_val] for progress in [0..1].
-function M.attractor_value(start_val, goal_val, progress, curve)
+function M.glide_value(start_val, goal_val, progress, curve)
   local p = M.clamp(tonumber(progress) or 0, 0, 1)
   local shaped = p
   if curve == "exponential" then
@@ -383,6 +356,7 @@ function M.attractor_value(start_val, goal_val, progress, curve)
   local g = tonumber(goal_val) or 127
   return M.clamp(M.round(s + shaped * (g - s)), 0, 127)
 end
+M.attractor_value = M.glide_value
 
 -- Soft proportional catch-up ("scale" mode) in normalized [0..1] effective parameter space.
 function M.scale_step(phys_norm, state, anchor_norm)
@@ -438,39 +412,6 @@ function M.scale_step(phys_norm, state, anchor_norm)
   return next_virt, st
 end
 
--- Touchstrip proportional catch-up ("touch" mode): re-anchors after lift/pause (>gap_ms)
--- without jumping or locking into 1:1 absolute mode.
-function M.touch_step(phys_norm, state, anchor_norm, now_ms, gap_ms)
-  local phys = M.clamp(tonumber(phys_norm) or 0, 0, 1)
-  local anc = (anchor_norm ~= nil) and M.clamp(tonumber(anchor_norm), 0, 1) or phys
-  local gap = tonumber(gap_ms) or 150
-  local now = tonumber(now_ms) or 0
-  if (not state) or (now - (state.last_at or 0) > gap) then
-    return anc, { last_phys = phys, virt_norm = anc, last_at = now }, true
-  end
-  local prev_phys = state.last_phys or phys
-  local prev_virt = state.virt_norm or anc
-  local dp = phys - prev_phys
-  local next_virt = prev_virt
-  if dp < 0 then
-    if prev_phys <= 0 then
-      next_virt = 0
-    else
-      next_virt = M.clamp(prev_virt + dp * (prev_virt / prev_phys), 0, 1)
-    end
-  elseif dp > 0 then
-    if prev_phys >= 1 then
-      next_virt = 1
-    else
-      next_virt = M.clamp(prev_virt + dp * ((1 - prev_virt) / (1 - prev_phys)), 0, 1)
-    end
-  end
-  state.last_phys = phys
-  state.virt_norm = next_virt
-  state.last_at = now
-  return next_virt, state, false
-end
-
 function M.cc_message(channel, cc, value)
   return {
     0xB0 | (((tonumber(channel) or 1) - 1) & 0x0F),
@@ -518,9 +459,7 @@ function M.feedback_messages(source, value)
   return { M.cc_message(channel, source.number, scaled) }
 end
 
-M.FEEDBACK_MODES = { "value", "gate", "range", "k2-led" }
-M.K2_COLORS = { "off", "red", "amber", "green" }
-M.K2_COLOR_OFFSET = { off = nil, red = 0, amber = 36, green = 72 }
+M.FEEDBACK_MODES = { "value", "gate", "range" }
 
 function M.build_feedback_rule_messages(rule, value, prev_lit_note, src_min, src_max)
   local dest = rule and (rule.dest or rule) or nil
@@ -531,45 +470,7 @@ function M.build_feedback_rule_messages(rule, value, prev_lit_note, src_min, src
   local val = M.clamp(tonumber(value) or smin, smin, smax)
   local fb_mode = rule.fb_mode or "value"
 
-  if fb_mode == "k2-led" then
-    local thresh = tonumber(rule.threshold) or 1
-    local active = (val >= thresh)
-    if rule.invert then active = not active end
-    local color = active and (rule.on_color or "green") or (rule.off_color or "off")
-    local offset = M.K2_COLOR_OFFSET[color]
-    local base = (tonumber(dest.number) or 0) & 0x7F
-    local ch = tonumber(dest.channel) or 1
-    local status_on = 0x90 | ((ch - 1) & 0x0F)
-    local status_off = 0x80 | ((ch - 1) & 0x0F)
-    local on_off = M.K2_COLOR_OFFSET[rule.on_color or "green"]
-    local off_off = M.K2_COLOR_OFFSET[rule.off_color or "off"]
-    local msgs = {}
-    local sent_off = {}
-    local function push_off(note)
-      if note == nil then return end
-      local n = note & 0x7F
-      if not sent_off[n] then
-        sent_off[n] = true
-        msgs[#msgs + 1] = { status_off, n, 0 }
-      end
-    end
-    if offset ~= nil then
-      local next_note = M.clamp(base + offset, 0, 127)
-      if prev_lit_note ~= nil and prev_lit_note ~= next_note then
-        push_off(prev_lit_note)
-      end
-      msgs[#msgs + 1] = { status_on, next_note & 0x7F, M.clamp(tonumber(rule.max) or 127, 1, 127) }
-      return msgs, next_note
-    else
-      if prev_lit_note ~= nil then
-        push_off(prev_lit_note)
-      else
-        if on_off ~= nil then push_off(M.clamp(base + on_off, 0, 127)) end
-        if off_off ~= nil then push_off(M.clamp(base + off_off, 0, 127)) end
-      end
-      return msgs, nil
-    end
-  elseif fb_mode == "range" then
+  if fb_mode == "range" then
     local lo = tonumber(rule.min) or 0
     local hi = tonumber(rule.max) or 127
     if lo > hi then lo, hi = hi, lo end
@@ -605,8 +506,6 @@ function M.format_source(source)
   local port_prefix = source.port and ("P" .. tostring(source.port) .. " ") or ""
   if source.type == "cc" then
     return string.format("%sCC%d c%d", port_prefix, source.number or 0, source.channel or 1)
-  elseif source.type == "touch" then
-    return string.format("%sTCH%d c%d", port_prefix, source.number or 0, source.channel or 1)
   elseif source.type == "note" then
     return string.format("%sN%d c%d", port_prefix, source.number or 0, source.channel or 1)
   elseif source.type == "nrpn" then
@@ -630,8 +529,6 @@ function M.format_source_compact(source)
   local ch_sfx = ch ~= 1 and ("." .. ch) or ""
   if source.type == "cc" then
     return string.format("%sC%d%s", p, source.number or 0, ch_sfx)
-  elseif source.type == "touch" then
-    return string.format("%sT%d%s", p, source.number or 0, ch_sfx)
   elseif source.type == "note" then
     return string.format("%sN%d%s", p, source.number or 0, ch_sfx)
   elseif source.type == "nrpn" then

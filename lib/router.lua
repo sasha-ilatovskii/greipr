@@ -77,23 +77,40 @@ local function clone_target(t, dt2)
   if pdef and dt2.domain then
     pmin, pmax = dt2.domain(pdef)
   end
-  local lo = math.max(pmin, math.min(pmax, tonumber(t.min) or pmin))
-  local hi = math.max(lo, math.min(pmax, tonumber(t.max) or pmax))
+  local range_rel = (t.range_rel == true)
+  local span = math.max(0, pmax - pmin)
+  local lo, hi
+  if range_rel then
+    lo = math.max(-span, math.min(span, tonumber(t.min) or 0))
+    hi = math.max(-span, math.min(span, tonumber(t.max) or 0))
+  else
+    lo = math.max(pmin, math.min(pmax, tonumber(t.min) or pmin))
+    hi = math.max(pmin, math.min(pmax, tonumber(t.max) or pmax))
+  end
   local beats = tonumber(t.attr_beats) or 8
   if beats <= 0 then beats = 8 end
   local mode = t.mode
   local mom = (t.mom == true)
+  local attr_return = (t.attr_return == true)
   if mode == "momentary" then
     mode = "set"
     if t.mom == nil then mom = true end
   elseif mode == "trigger" then
     mode = "set"
+  elseif mode == "attractor" then
+    mode = "glide"
+  elseif mode == "touch" then
+    mode = "scale"
+  elseif mode == "aftertouch" then
+    mode = "scale"
+    if t.attr_return == nil then attr_return = true end
   end
   return {
     track = t.track or (t.parameter_id and 1 or nil),
     parameter_id = t.parameter_id,
     min = lo,
     max = hi,
+    range_rel = range_rel,
     curve = t.curve or "linear",
     invert = t.invert == true,
     mode = mode,
@@ -102,21 +119,66 @@ local function clone_target(t, dt2)
     nudge_step = step,
     nudge_cycle = t.nudge_cycle == true,
     attr_beats = beats,
-    attr_return = t.attr_return == true,
+    attr_return = attr_return,
   }
 end
 
 local function clone_mapping(m, next_id, dt2)
+  local src = m.source or {}
+  local orig_src_type = src.type or "none"
+  local orig_src_mode = src.mode
+  local had_touch_mode = (orig_src_mode == "touch")
+  local had_aftertouch_mode = (orig_src_mode == "aftertouch")
   local targets = {}
   for i, t in ipairs(m.targets or {}) do
+    if t.mode == "touch" then had_touch_mode = true end
+    if t.mode == "aftertouch" then had_aftertouch_mode = true end
     targets[i] = clone_target(t, dt2)
   end
-  local src = m.source or {}
-  local src_type = src.type or "none"
+  local src_type = (orig_src_type == "touch") and "cc" or orig_src_type
   local has_src = (src_type ~= "none")
-  local src_mode = src.mode or (src_type == "touch" and "touch" or "absolute")
+  local src_mode = orig_src_mode or (orig_src_type == "touch" and "scale" or "absolute")
   if src_mode == "momentary" or src_mode == "trigger" then
     src_mode = "set"
+  elseif src_mode == "attractor" then
+    src_mode = "glide"
+  elseif src_mode == "touch" or src_mode == "aftertouch" then
+    src_mode = "scale"
+  end
+  local gate_type = has_src and (src.gate_type or "none") or nil
+  local gate_ch = has_src and (tonumber(src.gate_channel) or tonumber(src.channel) or 1) or nil
+  local gate_num = has_src and (tonumber(src.gate_number) or 0) or nil
+  local gate_tmo = has_src and (tonumber(src.gate_timeout_ms) or ((gate_type == "timeout") and (orig_src_type == "touch" and 150 or 300) or 0)) or nil
+  if has_src and had_touch_mode and (gate_type == nil or gate_type == "none") then
+    gate_type = "timeout"
+    gate_tmo = (gate_tmo and gate_tmo > 0) and gate_tmo or 150
+  end
+  if has_src and had_aftertouch_mode and (gate_type == nil or gate_type == "none") then
+    if orig_src_type == "note" then
+      src_type = "poly-pressure"
+      gate_type = "note"
+      gate_ch = tonumber(src.channel) or 1
+      gate_num = tonumber(src.number) or 0
+    elseif orig_src_type == "cc" then
+      src_type = "channel-pressure"
+      gate_type = "cc"
+      gate_ch = tonumber(src.channel) or 1
+      gate_num = tonumber(src.number) or 0
+    end
+  end
+  local is_rel_src = (src_type == "cc") and (src.enc_fmt ~= nil)
+  if not is_rel_src then
+    for _, t in ipairs(targets) do
+      if not meta_engine.is_meta_target(t) then
+        local tm = t.mode or src_mode
+        if t.invert == true and (tm == "absolute" or tm == "pickup" or tm == "scale" or tm == "glide" or tm == "toggle") then
+          if t.min ~= nil and t.max ~= nil and t.min < t.max then
+            t.min, t.max = t.max, t.min
+            t.invert = false
+          end
+        end
+      end
+    end
   end
   return {
     id = next_id or m.id,
@@ -131,11 +193,11 @@ local function clone_mapping(m, next_id, dt2)
       channel = (src.channel and tonumber(src.channel)) or (has_src and 1 or nil),
       number = (src.number and tonumber(src.number)) or (has_src and 0 or nil),
       mode = src_mode,
-      gate_type = has_src and (src.gate_type or "none") or nil,
+      gate_type = gate_type,
       gate_port = (has_src and src.gate_port ~= nil) and tonumber(src.gate_port) or nil,
-      gate_channel = has_src and (tonumber(src.gate_channel) or tonumber(src.channel) or 1) or nil,
-      gate_number = has_src and (tonumber(src.gate_number) or 0) or nil,
-      gate_timeout_ms = has_src and (tonumber(src.gate_timeout_ms) or ((src.gate_type == "timeout") and (src_type == "touch" and 150 or 300) or 0)) or nil,
+      gate_channel = gate_ch,
+      gate_number = gate_num,
+      gate_timeout_ms = gate_tmo,
     },
     targets = targets,
   }
@@ -145,6 +207,7 @@ local function clone_feedback_dest(d, parent_rule, src_spec, dt2)
   local pr = parent_rule or {}
   local dst = (d and d.dest) or d or {}
   local fb_mode = (d and d.fb_mode) or pr.fb_mode or "value"
+  if fb_mode == "k2-led" then fb_mode = "gate" end
   local smin, smax = 0, 127
   if src_spec and dt2 and dt2.domain then
     smin, smax = dt2.domain(src_spec)
@@ -159,7 +222,7 @@ local function clone_feedback_dest(d, parent_rule, src_spec, dt2)
     max_v = math.max(0, math.min(127, max_v or 127))
   end
   local thresh_v = tonumber((d and d.threshold) or pr.threshold) or ((smin == 0 and smax == 1) and 1 or math.max(smin, 1))
-  if fb_mode == "gate" or fb_mode == "k2-led" then
+  if fb_mode == "gate" then
     thresh_v = math.max(smin, math.min(smax, thresh_v))
   end
   return {
@@ -173,8 +236,6 @@ local function clone_feedback_dest(d, parent_rule, src_spec, dt2)
     max = max_v,
     out_val = tonumber((d and d.out_val) or pr.out_val) or 127,
     threshold = thresh_v,
-    on_color = (d and d.on_color) or pr.on_color or "green",
-    off_color = (d and d.off_color) or pr.off_color or "off",
     invert = ((d and d.invert ~= nil) and d.invert or pr.invert) == true,
   }
 end
@@ -211,8 +272,6 @@ local function clone_feedback_rule(r, next_id, dt2)
     max = d1.max,
     out_val = d1.out_val,
     threshold = d1.threshold,
-    on_color = d1.on_color,
-    off_color = d1.off_color,
     invert = d1.invert,
   }
 end
@@ -247,6 +306,7 @@ function M.new(deps)
     track_machines = {},
     pickup_state = {},
     scale_state = {},
+    rel_base = {},
     touch_state = {},
     touch_gate_held = {},
     touch_last_pos = {},
@@ -254,7 +314,6 @@ function M.new(deps)
     enc_accum = {},
     button_held = {},
     momentary_prev = {},
-    aftertouch_prev = {},
     meta_prev = {},
     attractor_state = {},
     last_ctrl_norm = {},
@@ -386,7 +445,6 @@ function Router:resolve_target_channel(target)
     if at and at >= 1 and at <= 16 then
       local ch = tonumber((self.config.track_channels and self.config.track_channels[at]) or at) or 0
       if ch >= 1 and ch <= 16 then return ch, param end
-      return nil, param
     end
     local ch = tonumber(self.config.auto_channel) or 0
     if ch < 1 or ch > 16 then return nil, param end
@@ -751,8 +809,7 @@ function Router:panic_reset(opts)
         if t.parameter_id and not meta_engine.is_meta_target(t) then
           local pkey = (idx == 1) and m.id or (tostring(m.id) .. ":" .. tostring(idx))
           local prev = self.momentary_prev[pkey]
-          if prev == nil then prev = self.aftertouch_prev[pkey] end
-          if prev ~= nil and self.button_held[pkey] then
+          if prev ~= nil and (self.button_held[pkey] or self.touch_gate_held[m.id]) then
             if self:send_target(t, prev, nil) ~= nil then
               restored = restored + 1
             end
@@ -763,14 +820,13 @@ function Router:panic_reset(opts)
   end
   self.attractor_state = {}
   self.momentary_prev = {}
-  self.aftertouch_prev = {}
   self.meta_prev = {}
   self.button_held = {}
   self.pickup_state = {}
   self.scale_state = {}
-  self.touch_state = {}
+  self.rel_base = {}
   self.touch_gate_held = {}
-  self.touch_last_pos = {}
+  self.gate_deadlines = {}
   self.enc_accum = {}
   local recalled = 0
   if want_ls and self.config.armed and self.snapshots and self.snapshots[0] then
@@ -1084,19 +1140,15 @@ function Router:load_profile_data(data)
   self.snapshots = {}
   self.pickup_state = {}
   self.scale_state = {}
-  self.touch_state = {}
+  self.rel_base = {}
   self.touch_gate_held = {}
-  self.touch_last_pos = {}
+  self.gate_deadlines = {}
   self.enc_accum = {}
   self.button_held = {}
   self.momentary_prev = {}
-  self.aftertouch_prev = {}
   self.meta_prev = {}
   self.attractor_state = {}
   self.last_ctrl_norm = {}
-  self.touch_state = {}
-  self.touch_gate_held = {}
-  self.touch_last_pos = {}
   self.feedback_lit_notes = {}
   self.feedback_activity = {}
   self.mru_slots = {}
@@ -1148,8 +1200,6 @@ function Router:load_profile_data(data)
           max = raw_fb.max,
           out_val = raw_fb.out_val,
           threshold = raw_fb.threshold,
-          on_color = raw_fb.on_color,
-          off_color = raw_fb.off_color,
           invert = raw_fb.invert,
         }, nil, self.dt2)
         if not r.name or r.name == "" then
@@ -1616,43 +1666,6 @@ function Router:list_connected_controllers()
   return list
 end
 
--- Returns true if any target in `m` is an actively held `aftertouch` mapping.
-function Router:mapping_has_active_aftertouch(m)
-  if not m or not m.targets then return false end
-  for idx, t in ipairs(m.targets) do
-    local mode = t.mode or m.source.mode or "absolute"
-    if mode == "aftertouch" then
-      local pkey = (idx == 1) and m.id or (tostring(m.id) .. ":" .. tostring(idx))
-      if self.button_held[pkey] then
-        return true
-      end
-    end
-  end
-  return false
-end
-
--- Matches poly/channel pressure events against an actively held aftertouch mapping.
-function Router:matches_aftertouch_pressure(port_id, event, m)
-  if not m or not m.source or not m.source.type or m.source.type == "none" or not self.mc.is_pressure_event(event) then
-    return false
-  end
-  if m.source.type == event.type then
-    return false
-  end
-  if m.source.port ~= nil and tonumber(m.source.port) ~= tonumber(port_id) then
-    return false
-  end
-  if tonumber(event.channel) ~= tonumber(m.source.channel) then
-    return false
-  end
-  if event.type == "poly-pressure" then
-    if m.source.type ~= "note" or tonumber(event.number) ~= tonumber(m.source.number) then
-      return false
-    end
-  end
-  return self:mapping_has_active_aftertouch(m)
-end
-
 -- Processes an incoming MIDI packet from `port_id`.
 -- Returns true if the message was consumed by greipr (useful for mod .event chaining).
 function Router:on_midi(port_id, bytes)
@@ -1726,7 +1739,7 @@ function Router:on_midi(port_id, bytes)
             gate_evt, pos_evt = captured, pe
           end
           if gate_evt and pos_evt and gate_evt.type ~= "nrpn" then
-            pos_evt.type = "touch"
+            pos_evt.type = "cc"
             pos_evt.enc_fmt = nil
             pos_evt.gate_type = gate_evt.type
             pos_evt.gate_channel = gate_evt.channel
@@ -1832,7 +1845,7 @@ function Router:on_midi(port_id, bytes)
   local matched = false
   local last_matched_idx = nil
   for idx, m in ipairs(self.mappings) do
-    if m.enabled and (self.mc.matches_source(port_id, event, m.source) or self:matches_aftertouch_pressure(port_id, event, m)) then
+    if m.enabled and self.mc.matches_source(port_id, event, m.source) then
       matched = true
       last_matched_idx = idx
       event.port = port_id
