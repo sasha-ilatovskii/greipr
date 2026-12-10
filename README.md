@@ -14,14 +14,14 @@ Greipr sits between your external MIDI controllers (faders, pots, relative encod
   - `pickup` *(default — jump-free soft takeover)*, `absolute`, `scale`, `glide` *(tempo-synced approach → 1:1 latch until gate release)*
   - `toggle`, `set`, `nudge`
   - **2-Component `VALUE + GATE` Sources**: pair any continuous source with an optional gate (`CC`, `Note`, `Relative CC`, `PitchBend`, `Aftertouch`, or activity `Timeout`) for jump-free re-anchoring and optional `STAY`/`BACK` return on release.
-  - Shaping per target: `Min` / `Max` (including `Min > Max` inversion), `linear` / `exp` / `log` curves, `REL` (`STAY`/`BACK`), momentary restore (`MOM`).
+  - Shaping per target: `Min` / `Max` (including `Min > Max` inversion and relative offset ranges `dMIN`/`dMAX` via `K1 + E3` on `MODE`), `linear` / `exp` / `log` curves, `REL` (`STAY`/`BACK`), momentary restore (`MOM`).
 - **Read-Only SysEx Sync**:
   - Syncs active sound parameters, Kit/FX, and Project Settings via `0x6B` / `0x6A` / `0x68` / `0x64` (`smart`, `active`, or `full` modes).
-  - Supports both **`OUTPUT CH = TRK`** (sync on Program Change & manual trigger, zero background traffic) and **`OUTPUT CH = AUTO`** (optional tempo-synced active-track polling `off` / `1/4` / `1/8` / `1/16` + automatic `0x6B` sync on track switch).
+  - Supports both **`OUTPUT CH = TRK`** (sync on Program Change & manual trigger, zero background traffic) and **`OUTPUT CH = AUTO`** / **`Current` track** targets (optional tempo-synced active-track polling `off` / `1/4` / `1/8` / `1/16` + automatic `0x6B` sync on track switch).
   - **100% read-only**: Greipr never sends SysEx write (`0x5n`) messages to your Digitakt II.
 - **Snapshots & Morphing**: capture up to 4 scene snapshots (`S1..S4`) plus auto-captured `LSTSNC`, recall or smoothly morph between them from a fader/knob.
 - **Outgoing LED Feedback (`FBCK`)**: drive controller LEDs, rings, and buttons (`value`, `gate`, `range`) directly from Digitakt II state.
-- **Profiles**: save, load, sort, and switch complete mapping/feedback/snapshot profiles in `~/dust/data/greipr/`.
+- **Profiles**: save, load, sort, switch, and import declarative `.lua` profiles via `~/dust/data/greipr/import/` (stored in `~/dust/data/greipr/profiles/`).
 
 ---
 
