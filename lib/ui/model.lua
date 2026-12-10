@@ -768,6 +768,15 @@ local function format_ctrl_param_short(param, fallback_id)
   return string.sub(cleaned, 1, 4)
 end
 
+local function format_offset_short(v)
+  local n = math.floor((tonumber(v) or 0) + 0.5)
+  if n > 0 then return "+" .. tostring(n) end
+  return tostring(n)
+end
+
+local RANGE_REF_OPTS = { false, true }
+local RANGE_REF_LABELS = { "Absolute", "Offset (Rel)" }
+
 local function clear_mapping_pickups(r, m)
   if not m then return end
   if r.clear_mapping_runtime then
@@ -782,7 +791,6 @@ local function clear_mapping_pickups(r, m)
     if r.attractor_state then r.attractor_state[k] = nil end
     if r.button_held then r.button_held[k] = nil end
     if r.momentary_prev then r.momentary_prev[k] = nil end
-    if r.aftertouch_prev then r.aftertouch_prev[k] = nil end
     if r.last_ctrl_norm then r.last_ctrl_norm[k] = nil end
   end
   clear_key(m.id)
@@ -922,7 +930,7 @@ function Model:ctrl_context()
   local param_idx = clamp_int(st.ctrl_param or 1, 1, max_param)
   st.ctrl_param = param_idx
   local in_gate = (tab == 2) and (param_idx >= 5)
-  local has_gate_sect = (src.gate_type ~= nil and src.gate_type ~= "none") or (src_type == "touch")
+  local has_gate_sect = (src.gate_type ~= nil and src.gate_type ~= "none")
   local sect = (tab == 3) and (1 + dst_idx) or 1
   st.ctrl_sect = sect
 
@@ -933,7 +941,7 @@ function Model:ctrl_context()
     { key = "PRT",  val = src.port and tostring(src.port) or (src_empty and "---" or "ANY") },
     { key = "CH",   val = src.channel and tostring(src.channel) or "--", readonly = src_empty },
     { key = "TYPE", val = src_empty and "---" or (catalog.CTRL_SRC_TYPE_SHORT[src_type_key] or string.upper(string.sub(src_type, 1, 3))) },
-    { key = (src_type == "touch") and "POS" or "VAL", val = src_empty and "---" or (has_val and tostring(src.number or 0) or "-"), readonly = not has_val },
+    { key = "VAL",  val = src_empty and "---" or (has_val and tostring(src.number or 0) or "-"), readonly = not has_val },
   }
 
   local gtype = src.gate_type or "none"
@@ -984,9 +992,16 @@ function Model:ctrl_context()
       mode_s = (src_type == "note" and mid == "absolute") and "VEL"
         or ((is_rel_s and mid == "absolute") and "REL" or (CTRL_MODE_SHORT[mid] or "ABS"))
       local pmin, pmax = self.dt2.domain(p)
-      local lo = clamp_int(tonumber(tt.min) or pmin, pmin, pmax)
-      local hi = clamp_int(tonumber(tt.max) or pmax, lo, pmax)
-      rng_s = self.dt2.format_short(p, lo) .. ".." .. self.dt2.format_short(p, hi)
+      if tt.range_rel == true and not is_rel_s and mid ~= "nudge" then
+        local span = math.max(0, pmax - pmin)
+        local lo = clamp_int(tonumber(tt.min) or 0, -span, span)
+        local hi = clamp_int(tonumber(tt.max) or 0, -span, span)
+        rng_s = format_offset_short(lo) .. ".." .. format_offset_short(hi)
+      else
+        local lo = clamp_int(tonumber(tt.min) or pmin, pmin, pmax)
+        local hi = clamp_int(tonumber(tt.max) or pmax, pmin, pmax)
+        rng_s = self.dt2.format_short(p, lo) .. ".." .. self.dt2.format_short(p, hi)
+      end
       local lv = r.param_state and r.param_state[r:state_key(tt)] or nil
       if lv ~= nil then now_s = self.dt2.format_short(p, lv) end
     end
@@ -1080,13 +1095,26 @@ function Model:ctrl_context()
       local mode_str = (src.type == "note" and mode_id == "absolute") and "VEL"
         or ((is_rel_src and mode_id == "absolute") and "REL" or (CTRL_MODE_SHORT[mode_id] or "ABS"))
       local pmin, pmax = self.dt2.domain(p)
-      local min_v = clamp_int(tonumber(t.min) or pmin, pmin, pmax)
-      local max_v = clamp_int(tonumber(t.max) or pmax, min_v, pmax)
-      local min_s = self.dt2.format_short(p, min_v)
-      local max_s = self.dt2.format_short(p, max_v)
+      local is_rel_range = (t.range_rel == true) and (not is_rel_src) and (mode_id ~= "nudge")
+      local min_s, max_s
+      if is_rel_range then
+        local span = math.max(0, pmax - pmin)
+        local min_v = clamp_int(tonumber(t.min) or 0, -span, span)
+        local max_v = clamp_int(tonumber(t.max) or 0, -span, span)
+        min_s = format_offset_short(min_v)
+        max_s = format_offset_short(max_v)
+      else
+        local min_v = clamp_int(tonumber(t.min) or pmin, pmin, pmax)
+        local max_v = clamp_int(tonumber(t.max) or pmax, pmin, pmax)
+        min_s = self.dt2.format_short(p, min_v)
+        max_s = self.dt2.format_short(p, max_v)
+      end
+      local k_min = is_rel_range and "dMIN" or "MIN"
+      local k_max = is_rel_range and "dMAX" or "MAX"
       local curve_id = t.curve or "linear"
       local curve_str = CTRL_CURVE_SHORT[curve_id] or "LIN"
       local inv_str = (t.invert == true) and "YES" or "NO"
+      local has_gate = (src.gate_type ~= nil and src.gate_type ~= "none")
       dst_cells = {
         { key = "TRK",  val = trk_str },
         { key = "SEC",  val = sec_str },
@@ -1107,40 +1135,39 @@ function Model:ctrl_context()
         dst_cells[6] = { key = "MAX",  val = max_s }
         dst_cells[7] = { key = "STEP", val = step_str }
         dst_cells[8] = { key = "CYCL", val = (t.nudge_cycle == true) and "ON" or "OFF" }
-      elseif mode_id == "attractor" then
+      elseif mode_id == "glide" or mode_id == "attractor" then
         local ab = tonumber(t.attr_beats) or 8
-        if src_type == "touch" then
-          dst_cells[5] = { key = "MIN",  val = min_s }
-          dst_cells[6] = { key = "MAX",  val = max_s }
+        if has_gate and src_type ~= "note" and not is_rel_src then
+          dst_cells[5] = { key = k_min,  val = min_s }
+          dst_cells[6] = { key = k_max,  val = max_s }
           dst_cells[7] = { key = "RATE", val = ATTR_BEAT_SHORT[ab] or (tostring(ab) .. "b") }
           dst_cells[8] = { key = "REL",  val = (t.attr_return == true) and "BACK" or "STAY" }
         else
-          dst_cells[5] = { key = "TGT",  val = max_s }
+          dst_cells[5] = { key = is_rel_range and "dTGT" or "TGT", val = max_s }
           dst_cells[6] = { key = "RATE", val = ATTR_BEAT_SHORT[ab] or (tostring(ab) .. "b") }
           dst_cells[7] = { key = "CURV", val = curve_str }
           dst_cells[8] = { key = "REL",  val = (t.attr_return == true) and "BACK" or "STAY" }
         end
-      elseif mode_id == "aftertouch" then
-        dst_cells[5] = { key = "TGT",  val = max_s }
-        dst_cells[6] = { key = "CURV", val = curve_str }
-        dst_cells[7] = { key = "-",    val = "-", readonly = true }
-        dst_cells[8] = { key = "-",    val = "-", readonly = true }
       elseif mode_id == "toggle" then
-        dst_cells[5] = { key = "MIN",  val = min_s }
-        dst_cells[6] = { key = "MAX",  val = max_s }
+        dst_cells[5] = { key = k_min,  val = min_s }
+        dst_cells[6] = { key = k_max,  val = max_s }
         dst_cells[7] = { key = "-",    val = "-", readonly = true }
         dst_cells[8] = { key = "INV",  val = inv_str }
       elseif mode_id == "set" or mode_id == "trigger" or mode_id == "momentary" then
         local is_mom = (mode_id == "momentary") or (mode_id == "set" and t.mom == true)
-        dst_cells[5] = { key = "VAL",  val = max_s }
+        dst_cells[5] = { key = is_rel_range and "dVAL" or "VAL", val = max_s }
         dst_cells[6] = { key = "-",    val = "-", readonly = true }
         dst_cells[7] = { key = "-",    val = "-", readonly = true }
         dst_cells[8] = { key = "MOM",  val = is_mom and "ON" or "OFF" }
       else
-        dst_cells[5] = { key = "MIN",  val = min_s }
-        dst_cells[6] = { key = "MAX",  val = max_s }
+        dst_cells[5] = { key = k_min,  val = min_s }
+        dst_cells[6] = { key = k_max,  val = max_s }
         dst_cells[7] = { key = "CURV", val = curve_str }
-        dst_cells[8] = { key = "INV",  val = inv_str }
+        if has_gate then
+          dst_cells[8] = { key = "REL",  val = (t.attr_return == true) and "BACK" or "STAY" }
+        else
+          dst_cells[8] = { key = "-",    val = "-", readonly = true }
+        end
       end
     end
   end
@@ -1261,7 +1288,7 @@ function Model:ctrl_toggle_learn()
   if ctx.tab == 2 and ctx.param >= 5 then
     st.ctrl_learn_side = "gate"
     r:start_learn(function(evt)
-      if evt.type == "nrpn" or evt.type == "touch" then
+      if evt.type == "nrpn" then
         st.ctrl_learn_side = nil
         self:show_toast("NO NRPN GATE")
         return
@@ -1290,18 +1317,15 @@ function Model:ctrl_toggle_learn()
       m.source.type = evt.type or "cc"
       m.source.enc_fmt = (m.source.type == "cc") and evt.enc_fmt or nil
       m.source.number = evt.number or 0
-      if m.source.type == "touch" then
-        m.source.gate_type = evt.gate_type or "none"
+      if evt.gate_type then
+        m.source.gate_type = evt.gate_type
         m.source.gate_channel = evt.gate_channel or m.source.channel
         m.source.gate_number = evt.gate_number or 0
-        m.source.mode = "touch"
+        m.source.gate_timeout_ms = 0
+        m.source.mode = "scale"
         for _, tgt in ipairs(m.targets or {}) do
-          if not (r.meta and r.meta.is_meta_target(tgt)) then
-            local allowed = false
-            for _, tm in ipairs(self.mc.TOUCH_MODES or {}) do
-              if tgt.mode == tm then allowed = true break end
-            end
-            if (not allowed) or (tgt.parameter_id == nil and (tgt.mode == "absolute" or tgt.mode == "pickup")) then tgt.mode = "touch" end
+          if not (r.meta and r.meta.is_meta_target(tgt)) and tgt.parameter_id == nil and (tgt.mode == "absolute" or tgt.mode == "pickup") then
+            tgt.mode = "scale"
           end
         end
       elseif m.source.type == "note" then
@@ -1322,8 +1346,8 @@ function Model:ctrl_toggle_learn()
         end
       end
       st.ctrl_learn_side = nil
-      if m.source.type == "touch" then
-        self:show_toast("SRC: TCH")
+      if evt.gate_type then
+        self:show_toast("SRC+GATE LEARNED")
       elseif m.source.enc_fmt then
         self:show_toast("SRC: " .. (CTRL_MODE_SHORT[m.source.enc_fmt] or "REL"))
       else
@@ -1375,6 +1399,7 @@ function Model:ctrl_dup_track_next()
       parameter_id = t.parameter_id,
       min = t.min,
       max = t.max,
+      range_rel = t.range_rel,
       curve = t.curve,
       invert = t.invert,
       mode = t.mode,
@@ -1455,8 +1480,6 @@ function Model:ctrl_mirror_fdbk()
           max = spec.max or 127,
           out_val = spec.out_val or 127,
           threshold = spec.threshold or 1,
-          on_color = "green",
-          off_color = "off",
           invert = false,
         },
       },
@@ -1489,8 +1512,6 @@ function Model:ctrl_mirror_fdbk()
         min = fb_min,
         max = fb_max,
         threshold = (smin == 0 and smax == 1) and 1 or math.max(smin, 1),
-        on_color = "green",
-        off_color = "off",
         invert = false,
       },
     },
@@ -1560,20 +1581,6 @@ function Model:ctrl_edit_value(d, force_guided)
             tgt.mode = "toggle"
           end
         end
-      elseif src.type == "touch" then
-        src.gate_type = src.gate_type or "none"
-        src.gate_channel = src.gate_channel or src.channel or 1
-        src.gate_number = src.gate_number or 0
-        src.mode = "touch"
-        for _, tgt in ipairs(m.targets or {}) do
-          if not (r.meta and r.meta.is_meta_target(tgt)) then
-            local allowed = false
-            for _, tm in ipairs(self.mc.TOUCH_MODES or {}) do
-              if tgt.mode == tm then allowed = true break end
-            end
-            if (not allowed) or (tgt.parameter_id == nil and (tgt.mode == "absolute" or tgt.mode == "pickup")) then tgt.mode = "touch" end
-          end
-        end
       elseif src.enc_fmt ~= nil then
         src.mode = "absolute"
         for _, tgt in ipairs(m.targets or {}) do
@@ -1599,7 +1606,7 @@ function Model:ctrl_edit_value(d, force_guided)
         self:show_slider_overlay("VALUE", src.number, 0, 16383)
       else
         src.number = clamp_int((src.number or 0) + d, 0, 127)
-        self:show_slider_overlay((src.type == "touch") and "POS CC" or "VALUE", src.number, 0, 127)
+        self:show_slider_overlay("VALUE", src.number, 0, 127)
       end
     end
   elseif ctx.tab == 2 and ctx.param >= 5 then
@@ -1793,14 +1800,44 @@ function Model:ctrl_edit_value(d, force_guided)
       end
     elseif p == 4 then
       local is_note = (m.source.type == "note")
-      local is_touch = (m.source.type == "touch")
       local is_rel_src = self.mc.is_relative_src(m.source)
-      local list = is_note and self.mc.NOTE_MODES
-        or (is_touch and self.mc.TOUCH_MODES
-        or (is_rel_src and self.mc.REL_MODES or self.mc.SOURCE_MODES))
       local cur_mode = t.mode or m.source.mode or "absolute"
+      local pdef = t.parameter_id and self.dt2 and self.dt2.BY_ID[t.parameter_id] or nil
+      local pmin, pmax = self.dt2.domain(pdef)
+      if force_guided then
+        if is_rel_src or cur_mode == "nudge" then return end
+        local next_rel, idx = step_clamped(RANGE_REF_OPTS, t.range_rel == true, d)
+        if next_rel ~= (t.range_rel == true) then
+          t.range_rel = next_rel
+          local span = math.max(0, pmax - pmin)
+          local has_gate = (m.source.gate_type ~= nil and m.source.gate_type ~= "none")
+          if next_rel then
+            if cur_mode == "set" or cur_mode == "toggle" or (cur_mode == "glide" and (not has_gate or is_note)) then
+              t.min = 0
+              t.max = math.min(16, span)
+            else
+              local def = math.min(24, span)
+              t.min = -def
+              t.max = def
+            end
+          else
+            t.min = pmin
+            t.max = pmax
+          end
+          clear_mapping_pickups(r, m)
+        end
+        self:show_list_overlay("RANGE", RANGE_REF_LABELS, idx)
+        return
+      end
+      local list = is_note and self.mc.NOTE_MODES
+        or (is_rel_src and self.mc.REL_MODES or self.mc.SOURCE_MODES)
       local next_mode, idx = step_clamped(list, cur_mode, d)
       t.mode = next_mode
+      if next_mode == "nudge" and t.range_rel == true then
+        t.range_rel = false
+        t.min = pmin
+        t.max = pmax
+      end
       if ctx.dst_idx == 1 then
         m.source.mode = next_mode
       end
@@ -1820,26 +1857,43 @@ function Model:ctrl_edit_value(d, force_guided)
       local mode_id = t.mode or m.source.mode or "absolute"
       local pdef = t.parameter_id and self.dt2 and self.dt2.BY_ID[t.parameter_id] or nil
       local pmin, pmax = self.dt2.domain(pdef)
+      local span = math.max(0, pmax - pmin)
+      local has_gate = (m.source.gate_type ~= nil and m.source.gate_type ~= "none")
+      local is_rel_src = self.mc.is_relative_src(m.source)
+      local is_rel_range = (t.range_rel == true) and (not is_rel_src) and (mode_id ~= "nudge")
       local function edit_min()
-        local hi = clamp_int(tonumber(t.max) or pmax, pmin, pmax)
-        t.min = self:edit_domain_value("MIN", t.min, pmin, hi, d, pdef, {
-          guided = force_guided,
-          track = t.track,
-          on_commit = function(v) t.min = v end,
-        })
+        if is_rel_range then
+          t.min = clamp_int((tonumber(t.min) or 0) + d, -span, span)
+          self:show_slider_overlay("OFS MIN", t.min, -span, span)
+        else
+          t.min = self:edit_domain_value("MIN", t.min, pmin, pmax, d, pdef, {
+            guided = force_guided,
+            track = t.track,
+            on_commit = function(v) t.min = v end,
+          })
+        end
       end
       local function edit_max()
-        local lo = clamp_int(tonumber(t.min) or pmin, pmin, pmax)
-        t.max = self:edit_domain_value("MAX", t.max, lo, pmax, d, pdef, {
-          guided = force_guided,
-          track = t.track,
-          on_commit = function(v) t.max = v end,
-        })
+        if is_rel_range then
+          t.max = clamp_int((tonumber(t.max) or 0) + d, -span, span)
+          self:show_slider_overlay("OFS MAX", t.max, -span, span)
+        else
+          t.max = self:edit_domain_value("MAX", t.max, pmin, pmax, d, pdef, {
+            guided = force_guided,
+            track = t.track,
+            on_commit = function(v) t.max = v end,
+          })
+        end
       end
       local function edit_inv()
         local next_b, idx = step_clamped(BOOL_OPTS, t.invert == true, d)
         t.invert = next_b
         self:show_list_overlay("INVERT", BOOL_LABELS, idx)
+      end
+      local function edit_rel()
+        local next_r, idx = step_clamped(ATTR_REL_OPTS, t.attr_return == true, d)
+        t.attr_return = next_r
+        self:show_list_overlay("RELEASE", ATTR_REL_LABELS, idx)
       end
       local function edit_curve()
         local next_c, idx = step_clamped(CTRL_CURVES, t.curve or "linear", d)
@@ -1849,15 +1903,20 @@ function Model:ctrl_edit_value(d, force_guided)
 
       if mode_id == "set" or mode_id == "trigger" or mode_id == "momentary" then
         if p == 5 then
-          t.max = self:edit_domain_value("VALUE", t.max, pmin, pmax, d, pdef, {
-            guided = force_guided,
-            track = t.track,
-            on_commit = function(v)
-              t.max = v
-              if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
-            end,
-          })
-          if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
+          if is_rel_range then
+            t.max = clamp_int((tonumber(t.max) or 0) + d, -span, span)
+            self:show_slider_overlay("OFS VAL", t.max, -span, span)
+          else
+            t.max = self:edit_domain_value("VALUE", t.max, pmin, pmax, d, pdef, {
+              guided = force_guided,
+              track = t.track,
+              on_commit = function(v)
+                t.max = v
+                if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
+              end,
+            })
+            if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
+          end
         elseif p == 8 then
           local next_m, idx = step_clamped(CYCL_OPTS, t.mom == true, d)
           t.mom = next_m
@@ -1865,55 +1924,36 @@ function Model:ctrl_edit_value(d, force_guided)
         else
           return
         end
-      elseif mode_id == "attractor" then
-        if m.source.type == "touch" then
+      elseif mode_id == "glide" or mode_id == "attractor" then
+        if has_gate and m.source.type ~= "note" and not is_rel_src then
           if p == 5 then edit_min()
           elseif p == 6 then edit_max()
           elseif p == 7 then
             local next_b, idx = step_clamped(ATTR_BEATS, tonumber(t.attr_beats) or 8, d)
             t.attr_beats = next_b
             self:show_list_overlay("RATE", ATTR_BEAT_LABELS, idx)
-          elseif p == 8 then
-            local next_r, idx = step_clamped(ATTR_REL_OPTS, t.attr_return == true, d)
-            t.attr_return = next_r
-            self:show_list_overlay("RELEASE", ATTR_REL_LABELS, idx)
-          end
+          elseif p == 8 then edit_rel() end
         elseif p == 5 then
-          t.max = self:edit_domain_value("TARGET", t.max, pmin, pmax, d, pdef, {
-            guided = force_guided,
-            track = t.track,
-            on_commit = function(v)
-              t.max = v
-              if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
-            end,
-          })
-          if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
+          if is_rel_range then
+            t.max = clamp_int((tonumber(t.max) or 0) + d, -span, span)
+            self:show_slider_overlay("OFS TGT", t.max, -span, span)
+          else
+            t.max = self:edit_domain_value("TARGET", t.max, pmin, pmax, d, pdef, {
+              guided = force_guided,
+              track = t.track,
+              on_commit = function(v)
+                t.max = v
+                if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
+              end,
+            })
+            if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
+          end
         elseif p == 6 then
           local next_b, idx = step_clamped(ATTR_BEATS, tonumber(t.attr_beats) or 8, d)
           t.attr_beats = next_b
           self:show_list_overlay("RATE", ATTR_BEAT_LABELS, idx)
         elseif p == 7 then edit_curve()
-        elseif p == 8 then
-          local next_r, idx = step_clamped(ATTR_REL_OPTS, t.attr_return == true, d)
-          t.attr_return = next_r
-          self:show_list_overlay("RELEASE", ATTR_REL_LABELS, idx)
-        end
-      elseif mode_id == "aftertouch" then
-        if p == 5 then
-          t.max = self:edit_domain_value("TARGET", t.max, pmin, pmax, d, pdef, {
-            guided = force_guided,
-            track = t.track,
-            on_commit = function(v)
-              t.max = v
-              if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
-            end,
-          })
-          if (tonumber(t.min) or pmin) > t.max then t.min = t.max end
-        elseif p == 6 then
-          edit_curve()
-        else
-          return
-        end
+        elseif p == 8 then edit_rel() end
       elseif mode_id == "toggle" then
         if p == 5 then edit_min()
         elseif p == 6 then edit_max()
@@ -1941,7 +1981,7 @@ function Model:ctrl_edit_value(d, force_guided)
           t.nudge_cycle = next_c
           self:show_list_overlay("CYCLE", CYCL_LABELS, idx)
         end
-      elseif self.mc.is_relative_src(m.source) and mode_id == "absolute" then
+      elseif is_rel_src and mode_id == "absolute" then
         if p == 5 then edit_min()
         elseif p == 6 then edit_max()
         elseif p == 7 then
@@ -1954,7 +1994,8 @@ function Model:ctrl_edit_value(d, force_guided)
         if p == 5 then edit_min()
         elseif p == 6 then edit_max()
         elseif p == 7 then edit_curve()
-        elseif p == 8 then edit_inv() end
+        elseif p == 8 and has_gate then edit_rel()
+        else return end
       end
     end
   end
@@ -1967,13 +2008,6 @@ local FDBK_MODE_SHORT = {
   value = "VAL",
   gate = "GAT",
   range = "RNG",
-  ["k2-led"] = "K2",
-}
-local FDBK_COLOR_SHORT = {
-  off = "OFF",
-  red = "RED",
-  amber = "AMB",
-  green = "GRN",
 }
 
 local function sync_feedback_primary(rule)
@@ -1990,8 +2024,6 @@ local function sync_feedback_primary(rule)
   rule.max = d1.max
   rule.out_val = d1.out_val
   rule.threshold = d1.threshold
-  rule.on_color = d1.on_color
-  rule.off_color = d1.off_color
   rule.invert = d1.invert
 end
 
@@ -2009,8 +2041,6 @@ local function ensure_fdbk_dests(rule)
         max = tonumber(rule.max) or 127,
         out_val = tonumber(rule.out_val) or 127,
         threshold = tonumber(rule.threshold) or 1,
-        on_color = rule.on_color or "green",
-        off_color = rule.off_color or "off",
         invert = rule.invert == true,
       },
     }
@@ -2200,12 +2230,6 @@ function Model:fdbk_context()
       dst_cells[6] = { key = "MIN", val = self.dt2.format_short(src_spec, rmin) }
       dst_cells[7] = { key = "MAX", val = self.dt2.format_short(src_spec, rmax) }
       dst_cells[8] = { key = "OUT", val = tostring(tonumber(d.out_val) or 127) }
-    elseif mode == "k2-led" then
-      local min_thr = (smin == 0 and smax > 0) and 1 or smin
-      local thr_v = clamp_int(tonumber(d.threshold) or min_thr, min_thr, smax)
-      dst_cells[6] = { key = "THR", val = self.dt2.format_short(src_spec, thr_v) }
-      dst_cells[7] = { key = "ON",  val = FDBK_COLOR_SHORT[d.on_color or "green"] or "GRN" }
-      dst_cells[8] = { key = "OFF", val = FDBK_COLOR_SHORT[d.off_color or "off"] or "OFF" }
     else
       dst_cells[6] = { key = "MIN", val = tostring(tonumber(d.min) or 0) }
       dst_cells[7] = { key = "MAX", val = tostring(tonumber(d.max) or 127) }
@@ -2266,13 +2290,6 @@ local FDBK_MODE_LABELS = {
   value = "Value",
   gate = "Gate",
   range = "Range",
-  ["k2-led"] = "K2 LED",
-}
-local COLOR_LABELS = {
-  off = "Off",
-  red = "Red",
-  amber = "Amber",
-  green = "Green",
 }
 
 function Model:fdbk_add_rule()
@@ -2301,8 +2318,6 @@ function Model:fdbk_add_rule()
         max = 127,
         out_val = 127,
         threshold = 1,
-        on_color = "green",
-        off_color = "off",
         invert = false,
       },
     },
@@ -2344,8 +2359,6 @@ function Model:fdbk_add_dest()
     max = 127,
     out_val = 127,
     threshold = 1,
-    on_color = base and base.on_color or "green",
-    off_color = base and base.off_color or "off",
     invert = false,
   }
   sync_feedback_primary(rule)
@@ -2492,12 +2505,11 @@ function Model:fdbk_edit_value(d, force_guided)
         d_obj.min = 0
         d_obj.max = 127
       end
-      if nxt == "gate" or nxt == "k2-led" then
-        local min_thr = (nxt == "k2-led" and smin == 0 and smax > 0) and 1 or smin
+      if nxt == "gate" then
         if smin == 0 and smax == 1 then
           d_obj.threshold = 1
         else
-          d_obj.threshold = clamp_int(tonumber(d_obj.threshold) or min_thr, min_thr, smax)
+          d_obj.threshold = clamp_int(tonumber(d_obj.threshold) or smin, smin, smax)
         end
       end
       self:show_list_overlay("MODE", build_mapped_labels(list, FDBK_MODE_LABELS), idx)
@@ -2511,13 +2523,6 @@ function Model:fdbk_edit_value(d, force_guided)
       end
       if mode == "gate" then
         d_obj.threshold = self:edit_domain_value("THRESH", d_obj.threshold, smin, smax, d, src_spec, {
-          guided = force_guided,
-          track = rule.source and rule.source.track,
-          on_commit = commit_fdbk_field(function(v) d_obj.threshold = v end),
-        })
-      elseif mode == "k2-led" then
-        local min_thr = (smin == 0 and smax > 0) and 1 or smin
-        d_obj.threshold = self:edit_domain_value("THRESH", d_obj.threshold, min_thr, smax, d, src_spec, {
           guided = force_guided,
           track = rule.source and rule.source.track,
           on_commit = commit_fdbk_field(function(v) d_obj.threshold = v end),
@@ -2537,11 +2542,6 @@ function Model:fdbk_edit_value(d, force_guided)
       if mode == "gate" then
         d_obj.min = clamp_int((tonumber(d_obj.min) or 0) + d, 0, 127)
         self:show_slider_overlay("MIN", d_obj.min, 0, 127)
-      elseif mode == "k2-led" then
-        local cols = self.mc.K2_COLORS
-        local nxt, idx = step_clamped(cols, d_obj.on_color or "green", d)
-        d_obj.on_color = nxt
-        self:show_list_overlay("ON COLOR", build_mapped_labels(cols, COLOR_LABELS), idx)
       elseif mode == "range" then
         local lo = clamp_int(tonumber(d_obj.min) or smin, smin, smax)
         d_obj.max = self:edit_domain_value("MAX", d_obj.max, lo, smax, d, src_spec, {
@@ -2561,11 +2561,6 @@ function Model:fdbk_edit_value(d, force_guided)
       if mode == "gate" then
         d_obj.max = clamp_int((tonumber(d_obj.max) or 127) + d, 0, 127)
         self:show_slider_overlay("MAX", d_obj.max, 0, 127)
-      elseif mode == "k2-led" then
-        local cols = self.mc.K2_COLORS
-        local nxt, idx = step_clamped(cols, d_obj.off_color or "off", d)
-        d_obj.off_color = nxt
-        self:show_list_overlay("OFF COLOR", build_mapped_labels(cols, COLOR_LABELS), idx)
       elseif mode == "range" then
         d_obj.out_val = clamp_int((tonumber(d_obj.out_val) or 127) + d, 0, 127)
         self:show_slider_overlay("OUT VAL", d_obj.out_val, 0, 127)

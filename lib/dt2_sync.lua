@@ -735,7 +735,7 @@ function M.handle_sysex(r, frame)
     r:refresh_all_feedback()
   end
   r.sync_queue = r.sync_queue or {}
-  if at_changed and is_output_ch_auto(r) and r.active_track and not r.sync_queue.snapshot and not (pending and pending.superseded) then
+  if at_changed and (is_output_ch_auto(r) or has_current_track_target(r)) and r.active_track and not r.sync_queue.snapshot and not (pending and pending.superseded) then
     local at = r.active_track
     r.active_track_syncing = at
     r.sync_queue.track_change = {

@@ -82,9 +82,12 @@ function M.validate(data, deps)
   valid_modes["gate"] = true
   valid_modes["momentary"] = true
   valid_modes["trigger"] = true
+  valid_modes["touch"] = true
+  valid_modes["attractor"] = true
+  valid_modes["aftertouch"] = true
   local valid_gate_types = make_set(mc and mc.TOUCH_GATE_TYPES or { "none", "cc", "note", "pitchbend", "channel-pressure", "poly-pressure" })
   local valid_rel_fmts = make_set(mc and mc.REL_FORMATS or {})
-  local valid_fb_modes = make_set(mc and mc.FEEDBACK_MODES or { "value", "gate", "range", "k2-led" })
+  local valid_fb_modes = make_set(mc and mc.FEEDBACK_MODES or { "value", "gate", "range" })
 
   local snap_keys = {}
   local snap_count = 0
@@ -179,14 +182,16 @@ function M.validate(data, deps)
                   end
                   if dt2.domain then
                     local pmin, pmax = dt2.domain(pdef)
-                    if t.min ~= nil and not is_int_in(t.min, pmin, pmax) then
-                      err(tpfx .. string.format("target.min (%s) must be in %d..%d for '%s'", tostring(t.min), pmin, pmax, pid))
+                    local rlo, rhi = pmin, pmax
+                    if t.range_rel == true then
+                      local span = math.max(0, pmax - pmin)
+                      rlo, rhi = -span, span
                     end
-                    if t.max ~= nil and not is_int_in(t.max, pmin, pmax) then
-                      err(tpfx .. string.format("target.max (%s) must be in %d..%d for '%s'", tostring(t.max), pmin, pmax, pid))
+                    if t.min ~= nil and not is_int_in(t.min, rlo, rhi) then
+                      err(tpfx .. string.format("target.min (%s) must be in %d..%d for '%s'", tostring(t.min), rlo, rhi, pid))
                     end
-                    if t.min ~= nil and t.max ~= nil and tonumber(t.min) and tonumber(t.max) and tonumber(t.min) > tonumber(t.max) then
-                      err(tpfx .. "target.min cannot exceed target.max")
+                    if t.max ~= nil and not is_int_in(t.max, rlo, rhi) then
+                      err(tpfx .. string.format("target.max (%s) must be in %d..%d for '%s'", tostring(t.max), rlo, rhi, pid))
                     end
                   end
                   if count_snap then
@@ -273,7 +278,7 @@ function M.validate(data, deps)
                 if rmin ~= nil and rmax ~= nil and tonumber(rmin) and tonumber(rmax) and tonumber(rmin) > tonumber(rmax) then
                   err(dpfx .. "range min cannot exceed max")
                 end
-              elseif fbm == "gate" or fbm == "k2-led" then
+              elseif fbm == "gate" then
                 local thr = (d.threshold ~= nil) and d.threshold or rule.threshold
                 if thr ~= nil and not is_int_in(thr, smin, smax) then
                   err(dpfx .. string.format("threshold (%s) must be in %d..%d for '%s'", tostring(thr), smin, smax, src.parameter_id))

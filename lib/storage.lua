@@ -85,7 +85,6 @@ local function load_table(path)
   if has_norns_tab() then
     local ok, res = pcall(_G.tab.load, path)
     if ok and type(res) == "table" then return res end
-    return nil
   end
   local chunk = loadfile(path, "t", {})
   if not chunk then return nil end

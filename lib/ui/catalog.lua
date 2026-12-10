@@ -27,7 +27,7 @@ M.TRK_LABELS[17] = "Auto Ch"
 M.TRK_LABELS[18] = "Current"
 M.TRK_LABELS[19] = "System"
 
-M.CTRL_SRC_TYPES = { "cc", "touch", "cc:2cm", "cc:bof", "cc:smg", "note", "nrpn", "pitchbend", "channel-pressure", "poly-pressure" }
+M.CTRL_SRC_TYPES = { "cc", "cc:2cm", "cc:bof", "cc:smg", "note", "nrpn", "pitchbend", "channel-pressure", "poly-pressure" }
 M.ENC_FMT_BY_KEY = {
   cc = nil,
   ["cc:2cm"] = "twos-complement",
@@ -42,7 +42,6 @@ M.KEY_BY_ENC_FMT = {
 }
 M.CTRL_SRC_TYPE_SHORT = {
   cc = "CC",
-  touch = "TCH",
   timeout = "TMO",
   ["cc:2cm"] = "2CM",
   ["cc:bof"] = "BOF",
@@ -58,7 +57,6 @@ M.TYPE_LABELS = {
   none = "None",
   timeout = "Timeout",
   cc = "CC",
-  touch = "Touch (Pos+Gate)",
   ["cc:2cm"] = "2CM (1/127)",
   ["cc:bof"] = "BOF (65/63)",
   ["cc:smg"] = "SMG (1/65)",
@@ -76,7 +74,7 @@ M.CTRL_MODE_SHORT = {
   absolute = "ABS",
   pickup = "PCK",
   scale = "SCL",
-  touch = "TCH",
+  glide = "GLD",
   ["twos-complement"] = "2CM",
   ["binary-offset"] = "BOF",
   ["sign-magnitude"] = "SMG",
@@ -86,15 +84,14 @@ M.CTRL_MODE_SHORT = {
   momentary = "MOM",
   trigger = "TRG",
   nudge = "NDG",
-  attractor = "ATR",
-  aftertouch = "AFT",
+  attractor = "GLD",
   gate = "GAT",
 }
 M.MODE_LABELS = {
   absolute = "Absolute",
   pickup = "Pickup",
   scale = "Scale",
-  touch = "Touch",
+  glide = "Glide",
   ["twos-complement"] = "Rel 2sComp",
   ["binary-offset"] = "Rel BinOfs",
   ["sign-magnitude"] = "Rel SignMg",
@@ -104,8 +101,7 @@ M.MODE_LABELS = {
   momentary = "Momentary",
   trigger = "Trigger",
   nudge = "Nudge",
-  attractor = "Attractor",
-  aftertouch = "Aftertouch",
+  attractor = "Glide",
   gate = "Gate",
 }
 M.ENC_SCALES = { 0.25, 0.5, 1, 2, 4, 12 }
@@ -265,12 +261,11 @@ function M.sync_fdbk_source_domain(dt2, meta, rule, prev_spec)
         d.min = lo
         d.max = hi
       end
-    elseif mode == "gate" or mode == "k2-led" then
-      local min_thr = (mode == "k2-led" and new_min == 0 and new_max > 0) and 1 or new_min
+    elseif mode == "gate" then
       if domain_changed and new_min == 0 and new_max == 1 then
         d.threshold = 1
       else
-        d.threshold = clamp_int(tonumber(d.threshold) or min_thr, min_thr, new_max)
+        d.threshold = clamp_int(tonumber(d.threshold) or new_min, new_min, new_max)
       end
     end
   end
