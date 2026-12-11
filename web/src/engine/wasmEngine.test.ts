@@ -1,0 +1,286 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { readFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { GreiprWasmEngine } from './wasmEngine';
+import type { LearnCapture } from '@/types/greipr';
+
+const SAMPLE_LUA_PROFILE = `
+return {
+  schema = 2,
+  mappings = {
+    {
+      name = "T1 Filter Pickup",
+      enabled = true,
+      snap_include = true,
+      source = {
+        port_name = "TestController",
+        type = "cc",
+        channel = 1,
+        number = 16,
+      },
+      targets = {
+        {
+          track = 1,
+          parameter_id = "filter.frequency",
+          mode = "pickup",
+          min = 0,
+          max = 127,
+          curve = "linear",
+        },
+        {
+          track = "fx",
+          parameter_id = "delay.feedback",
+          mode = "scale",
+          min = 10,
+          max = 110,
+          curve = "exponential",
+        },
+      },
+    },
+    {
+      name = "Cur Tune Rel",
+      enabled = true,
+      source = {
+        port_name = "TestController",
+        type = "cc",
+        enc_fmt = "twos-complement",
+        channel = 1,
+        number = 1,
+      },
+      targets = {
+        {
+          track = "current",
+          parameter_id = "source.tune",
+          mode = "absolute",
+          min = 4,
+          max = 124,
+          enc_scale = 2,
+        },
+      },
+    },
+  },
+  feedback_rules = {
+    {
+      enabled = true,
+      source = { track = 1, parameter_id = "track.mute" },
+      dests = {
+        {
+          port_name = "TestController",
+          type = "note",
+          channel = 1,
+          number = 36,
+          mode = "gate",
+          min = 0,
+          max = 127,
+          threshold = 1,
+        },
+      },
+    },
+  },
+  snapshots = {},
+}
+`;
+
+describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
+  let engine: GreiprWasmEngine;
+  let now: number;
+  let sentMidi: Array<{ portId: number; bytes: number[] }>;
+  let learnCaptures: LearnCapture[];
+  let changes: string[];
+
+  beforeEach(async () => {
+    now = 1000;
+    sentMidi = [];
+    learnCaptures = [];
+    changes = [];
+
+    engine = await GreiprWasmEngine.create({
+      sendMidiShort: (portId, b1, b2, b3, len) => {
+        sentMidi.push({ portId, bytes: [b1, b2, b3].slice(0, len) });
+      },
+      sendMidiBytes: (portId, bytes) => {
+        sentMidi.push({ portId, bytes: Array.from(bytes) });
+      },
+      portName: (portId) => {
+        if (portId === 1) return 'Elektron Digitakt II';
+        if (portId === 2) return 'XONE:K2';
+        return 'none';
+      },
+      findDt2Port: () => 1,
+      nowMs: () => now,
+      getBpm: () => 124,
+      onChange: (reason) => changes.push(reason),
+      onLearnCapture: (cap) => learnCaptures.push(cap),
+    });
+  });
+
+  afterEach(() => {
+    engine.destroy();
+  });
+
+  it('exports the full DT2 parameter catalog, meta actions, and sys states', () => {
+    const catalog = engine.getCatalog();
+    expect(catalog.dt2_sections.length).toBeGreaterThanOrEqual(10);
+    const totalParams = catalog.dt2_sections.reduce((acc, s) => acc + s.params.length, 0);
+    expect(totalParams).toBeGreaterThanOrEqual(100);
+    expect(catalog.meta_actions.some((a) => a.id === 'meta.morph')).toBe(true);
+    expect(catalog.sys_states.some((s) => s.id === 'sys.armed')).toBe(true);
+
+    // Guided machine views on filter.dataF
+    const flt = catalog.dt2_sections.find((s) => s.id === 'Filter');
+    const dataF = flt?.params.find((p) => p.id === 'filter.dataF');
+    expect(dataF?.machine_dependent).toBe(true);
+    expect(dataF?.machines?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('routes controller CC -> DT2 CC with absolute and pickup modes', () => {
+    engine.addMapping({
+      enabled: true,
+      source: { port: 2, port_name: 'XONE:K2', type: 'cc', channel: 15, number: 16 },
+      targets: [
+        {
+          track: 1,
+          parameter_id: 'filter.frequency',
+          mode: 'absolute',
+          min: 0,
+          max: 127,
+          curve: 'linear',
+        },
+      ],
+    });
+
+    // Send CC 16 val 64 on Ch 15 (0xBE) from port 2
+    const consumed = engine.onMidi(2, new Uint8Array([0xbe, 16, 64]));
+    expect(consumed).toBe(true);
+    expect(sentMidi.length).toBe(1);
+    expect(sentMidi[0]).toEqual({ portId: 1, bytes: [0xb0, 74, 64] });
+
+    const snap = engine.getSnapshot();
+    expect(snap.mappings[0].primary_val).toBe(64);
+    expect(snap.mru[0].mapping_id).toBe(snap.mappings[0].id);
+  });
+
+  it('supports 2-way MIDI Learn (SRC + DST)', () => {
+    engine.startLearn('src');
+    // Send a non-relative CC value (e.g. 50)
+    engine.onMidi(2, new Uint8Array([0xbe, 20, 50]));
+    expect(learnCaptures.length).toBe(1);
+    expect(learnCaptures[0]).toMatchObject({
+      kind: 'src',
+      port: 2,
+      port_name: 'XONE:K2',
+      type: 'cc',
+      channel: 15,
+      number: 20,
+    });
+
+    engine.startLearn('dst');
+    // Send DT2 Track 2 CC 74 (Filter Frequency) on Port 1 Ch 2 (0xB1)
+    engine.onMidi(1, new Uint8Array([0xb1, 74, 90]));
+    expect(learnCaptures.length).toBe(2);
+    expect(learnCaptures[1]).toMatchObject({
+      kind: 'dst',
+      track: 2,
+      parameter_id: 'filter.frequency',
+    });
+  });
+
+  it('parses, validates, loads, and re-serializes a .lua profile', () => {
+    const parsed = engine.parseLuaProfile(SAMPLE_LUA_PROFILE);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.data).toBeDefined();
+    expect(parsed.data!.mappings.length).toBe(2);
+
+    engine.loadProfile(parsed.data!, 'sample_profile', false);
+    const snap = engine.getSnapshot();
+    expect(snap.config.active_profile).toBe('sample_profile');
+    expect(snap.mappings.length).toBe(2);
+    expect(snap.dirty).toBe(false);
+
+    // Roundtrip back to .lua and validate again
+    const exported = engine.exportProfile();
+    const luaText = engine.serializeLuaProfile(exported);
+    expect(luaText.startsWith('return {')).toBe(true);
+
+    const reparsed = engine.parseLuaProfile(luaText);
+    expect(reparsed.ok).toBe(true);
+    expect(reparsed.data!.mappings.length).toBe(exported.mappings.length);
+  });
+
+  it('sends valid Elektron SysEx IDENTIFY request via binary TX path', () => {
+    engine.requestIdentify();
+    engine.tick();
+    expect(sentMidi.length).toBeGreaterThanOrEqual(1);
+    const syx = sentMidi[0].bytes;
+    expect(syx[0]).toBe(0xf0);
+    expect(syx[1]).toBe(0x00);
+    expect(syx[2]).toBe(0x20);
+    expect(syx[3]).toBe(0x3c);
+    expect(syx[syx.length - 1]).toBe(0xf7);
+  });
+
+  it('supports snapshots capture/recall and direct LIVE touch control', () => {
+    engine.addMapping({
+      enabled: true,
+      snap_include: true,
+      source: { port: 2, type: 'cc', channel: 15, number: 16 },
+      targets: [
+        { track: 1, parameter_id: 'filter.frequency', mode: 'absolute', min: 0, max: 127 },
+      ],
+    });
+    engine.touchSetMappingNorm(0, 0.5);
+    expect(engine.getSnapshot().mappings[0].primary_val).toBe(64);
+
+    const captured = engine.captureSnapshot(1);
+    expect(captured).toBe(1);
+
+    engine.touchSetMappingNorm(0, 1.0);
+    expect(engine.getSnapshot().mappings[0].primary_val).toBe(127);
+
+    const recalled = engine.recallSnapshot(1);
+    expect(recalled).toBe(1);
+    expect(engine.getSnapshot().mappings[0].primary_val).toBe(64);
+  });
+
+  it('decodes real Digitakt II 0x54 settings & 0x50 pattern SysEx dumps cleanly and fast', () => {
+    const settingsPath = path.resolve(__dirname, '../../../dumps/dt2-settings-1.syx');
+    const patternPath = path.resolve(__dirname, '../../../dumps/dt2-pattern-1.syx');
+    if (!existsSync(settingsPath) || !existsSync(patternPath)) return;
+
+    // 1. Settings 0x54 dump
+    engine.requestSettings(false);
+    engine.tick();
+    const settingsBytes = new Uint8Array(readFileSync(settingsPath));
+    const t0 = performance.now();
+    engine.onMidi(1, settingsBytes);
+    const dtSettings = performance.now() - t0;
+    expect(dtSettings).toBeLessThan(100);
+
+    const snapAfterSettings = engine.getSnapshot();
+    expect(snapAfterSettings.diagnostics.ready).toBe(true);
+
+    // 2. Full 0x50 pattern dump (~100 KB)
+    engine.addMapping({
+      enabled: true,
+      source: { port: 2, type: 'cc', channel: 15, number: 16 },
+      targets: [
+        { track: 1, parameter_id: 'filter.frequency', mode: 'pickup', min: 0, max: 127 },
+      ],
+    });
+    now += 200;
+    engine.tick();
+    engine.requestSnapshot('full');
+    engine.tick();
+
+    const patBytes = new Uint8Array(readFileSync(patternPath));
+    const t1 = performance.now();
+    engine.onMidi(1, patBytes);
+    const dtPat = performance.now() - t1;
+    expect(dtPat).toBeLessThan(150);
+
+    const snapAfterPat = engine.getSnapshot();
+    expect(snapAfterPat.mappings[0].primary_val).not.toBeNull();
+    expect(snapAfterPat.snapshots[0].filled).toBe(true); // LS (LSTSNC) captured!
+  });
+});

@@ -1,0 +1,780 @@
+import { GreiprWasmEngine } from '@/engine/wasmEngine';
+import { WebMidiBridge, type MidiAccessStatus } from '@/engine/webMidiBridge';
+import { ClockEstimator } from '@/engine/clockEstimator';
+import { WakeLockManager } from '@/engine/wakeLock';
+import { GreiprStorage } from '@/engine/storageIdb';
+import TickerWorker from '@/engine/ticker.worker?worker';
+
+import type {
+  FeedbackRule,
+  GreiprCatalog,
+  GreiprConfig,
+  GreiprSnapshot,
+  LearnCapture,
+  Mapping,
+  MidiPortSlot,
+  ProfileData,
+  StoredProfileMeta,
+  ValidationReport,
+} from '@/types/greipr';
+
+export type NavTab = 'LIVE' | 'CTRL' | 'FBCK' | 'PRFL';
+export type ProfileSortMode = 'date_desc' | 'date_asc' | 'name_asc' | 'name_desc';
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'info' | 'ok' | 'warn' | 'err';
+}
+
+export interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void | Promise<void>;
+}
+
+class GreiprAppStore {
+  // Boot & readiness
+  ready = $state(false);
+  bootError = $state<string | null>(null);
+
+  // Core data from WASM Lua engine
+  catalog = $state<GreiprCatalog | null>(null);
+  snapshot = $state<GreiprSnapshot | null>(null);
+
+  // Web MIDI & Clock
+  midiStatus = $state<MidiAccessStatus>('idle');
+  midiError = $state<string | null>(null);
+  ports = $state<MidiPortSlot[]>([]);
+  bpm = $state(120);
+  clockLocked = $state(false);
+  clockSource = $state<'auto' | 'manual'>('auto');
+  wakeLockActive = $state(false);
+
+  // Navigation & UI state
+  activeTab = $state<NavTab>('LIVE');
+  settingsOpen = $state(false);
+  liveTouchMode = $state(false);
+  morphStripOpen = $state(false);
+
+  // Profiles list
+  profiles = $state<StoredProfileMeta[]>([]);
+  profileSort = $state<ProfileSortMode>('date_desc');
+
+  // Selected indices in CTRL / FDBK (synced across mobile/desktop)
+  selectedMappingIdx = $state<number | null>(null);
+  selectedFeedbackIdx = $state<number | null>(null);
+
+  // Overlays / toasts
+  toast = $state<ToastMessage | null>(null);
+  confirmDialog = $state<ConfirmDialogState | null>(null);
+
+  // Internal services
+  private engine: GreiprWasmEngine | null = null;
+  private midi: WebMidiBridge | null = null;
+  private clock = new ClockEstimator();
+  private wakeLock = new WakeLockManager();
+  private storage = new GreiprStorage();
+  private worker: Worker | null = null;
+  private fallbackTimer: ReturnType<typeof setInterval> | null = null;
+  private rafPending = false;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastSeq = 0;
+  private learnHandler: ((cap: LearnCapture) => void) | null = null;
+  private lastMetaSeq = 0;
+
+  async init(): Promise<void> {
+    if (this.engine) return;
+
+    try {
+      this.midi = new WebMidiBridge({
+        onMidiMessage: (slot, data) => {
+          this.engine?.onMidi(slot, data);
+        },
+        onClockTick: (ms) => {
+          this.clock.onClockTick(ms);
+        },
+        onPortsChanged: (slots) => {
+          this.ports = slots;
+          this.engine?.onPortsChanged();
+          this.scheduleSnapshot();
+          this.scheduleSave();
+        },
+        onStatusChanged: (status, err) => {
+          this.midiStatus = status;
+          this.midiError = err ?? null;
+        },
+      });
+
+      this.engine = await GreiprWasmEngine.create({
+        sendMidiShort: (portId, b1, b2, b3, len) => {
+          this.midi?.sendShort(portId, b1, b2, b3, len);
+        },
+        sendMidiBytes: (portId, bytes) => {
+          this.midi?.sendBytes(portId, bytes);
+        },
+        portName: (portId) => this.midi?.getPortName(portId) ?? 'none',
+        findDt2Port: () => this.midi?.findDt2Slot() ?? null,
+        nowMs: () => Math.floor(performance.now()),
+        getBpm: () => this.clock.getBpm(performance.now()),
+        onChange: (reason) => {
+          this.scheduleSnapshot();
+          if (
+            reason === 'sync_ok' ||
+            reason === 'mapping_added' ||
+            reason === 'mapping_replaced' ||
+            reason === 'mapping_deleted' ||
+            reason === 'mapping_toggled' ||
+            reason === 'mapping_reordered' ||
+            reason === 'feedback_added' ||
+            reason === 'feedback_replaced' ||
+            reason === 'feedback_deleted' ||
+            reason === 'feedback_toggled' ||
+            reason === 'snapshot_captured' ||
+            reason === 'snapshot_cleared' ||
+            reason === 'config_applied' ||
+            reason === 'profile_loaded'
+          ) {
+            this.scheduleSave();
+          }
+        },
+        onLearnCapture: (cap) => {
+          if (this.learnHandler) {
+            this.learnHandler(cap);
+          }
+          this.scheduleSnapshot();
+        },
+      });
+
+      this.catalog = this.engine.getCatalog();
+
+      // Load saved config & session from IndexedDB
+      const [cfg, session] = await Promise.all([
+        this.storage.loadConfig(),
+        this.storage.loadSession(),
+      ]);
+
+      if (session?.port_bindings) {
+        this.midi.loadSavedBindings(session.port_bindings);
+      }
+      if (cfg) {
+        this.engine.applyConfig(cfg);
+      }
+
+      // First boot: initialize an empty date-time profile (matches norns lib/runtime.lua)
+      let existing = await this.storage.listProfiles(this.profileSort);
+      if (existing.length === 0 && !session?.profile_data) {
+        const firstName = await this.storage.generateProfileName();
+        const emptyData: ProfileData = {
+          schema: 2,
+          mappings: [],
+          feedback_rules: [],
+          snapshots: {},
+        };
+        const safe = await this.storage.saveProfile(firstName, emptyData);
+        this.engine.loadProfile(emptyData, safe, false);
+        existing = await this.storage.listProfiles(this.profileSort);
+        await this.persistSession();
+      }
+      this.profiles = existing;
+
+      if (session?.profile_data) {
+        this.engine.loadProfile(session.profile_data, session.active_profile, session.dirty);
+        if (session.ui?.tab && ['LIVE', 'CTRL', 'FBCK', 'PRFL'].includes(session.ui.tab)) {
+          this.activeTab = session.ui.tab as NavTab;
+        }
+        if (typeof session.ui?.touchMode === 'boolean') {
+          this.liveTouchMode = session.ui.touchMode;
+        }
+      }
+
+      // Connect Web MIDI API (non-blocking if unavailable/denied)
+      await this.midi.connect();
+      this.ports = this.midi.getSlots();
+      this.engine.onPortsChanged();
+
+      // Start 40 Hz Web Worker ticker for SyncChannel timeouts & glides
+      this.startTicker();
+
+      // Initial snapshot & startup check
+      this.refreshSnapshotNow();
+      if (this.snapshot?.dt2_connected) {
+        this.engine.runStartupCheck();
+      }
+
+      // Request Wake Lock if armed
+      void this.syncWakeLock();
+
+      this.ready = true;
+    } catch (err) {
+      this.bootError = err instanceof Error ? err.message : String(err);
+      console.error('Greipr Web boot failed:', err);
+    }
+  }
+
+  private startTicker(): void {
+    let clockUiCounter = 0;
+    const onTick = () => {
+      this.engine?.tick();
+      clockUiCounter++;
+      if (clockUiCounter >= 8) {
+        // ~5 Hz BPM / port activity / MRU decay refresh
+        clockUiCounter = 0;
+        const now = performance.now();
+        this.bpm = this.clock.getBpm(now);
+        this.clockLocked = this.clock.isClockLocked(now);
+        this.wakeLockActive = this.wakeLock.isActive;
+        if (this.snapshot?.sync.active || this.activeTab === 'LIVE') {
+          this.scheduleSnapshot();
+        }
+      }
+    };
+
+    try {
+      this.worker = new TickerWorker();
+      this.worker.onmessage = onTick;
+      this.worker.postMessage({ type: 'start', intervalMs: 25 });
+    } catch {
+      this.fallbackTimer = setInterval(onTick, 25);
+    }
+  }
+
+  private scheduleSnapshot(): void {
+    if (this.rafPending) return;
+    this.rafPending = true;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        this.rafPending = false;
+        this.refreshSnapshotNow();
+      });
+    } else {
+      setTimeout(() => {
+        this.rafPending = false;
+        this.refreshSnapshotNow();
+      }, 16);
+    }
+  }
+
+  refreshSnapshotNow(): void {
+    if (!this.engine) return;
+    const snap = this.engine.getSnapshot();
+    this.snapshot = snap;
+
+    // Surface meta action toasts from hardware controllers
+    if (snap.last_meta_seq > this.lastMetaSeq) {
+      this.lastMetaSeq = snap.last_meta_seq;
+      if (snap.last_meta_event?.toast) {
+        this.showToast(
+          snap.last_meta_event.toast,
+          snap.last_meta_event.ok === false ? 'warn' : 'ok',
+        );
+      }
+    }
+  }
+
+  private scheduleSave(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      void this.persistSession();
+    }, 400);
+  }
+
+  async persistSession(): Promise<void> {
+    if (!this.engine) return;
+    const cfg = this.engine.exportConfig();
+    const profileData = this.engine.exportProfile();
+    await this.storage.saveConfig(cfg);
+    await this.storage.saveSession({
+      schema: 1,
+      active_profile: cfg.active_profile,
+      dirty: this.snapshot?.dirty ?? false,
+      profile_data: profileData,
+      port_bindings: this.midi?.exportSavedBindings(),
+      ui: {
+        tab: this.activeTab,
+        touchMode: this.liveTouchMode,
+      },
+    });
+  }
+
+  private async syncWakeLock(): Promise<void> {
+    const armed = this.snapshot?.config.armed ?? false;
+    await this.wakeLock.setWanted(armed);
+    this.wakeLockActive = this.wakeLock.isActive;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Toasts & Confirms
+  // ---------------------------------------------------------------------------
+
+  showToast(text: string, tone: ToastMessage['tone'] = 'info', durationMs = 2200): void {
+    this.toastSeq += 1;
+    this.toast = { id: this.toastSeq, text, tone };
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.toast = null;
+    }, durationMs);
+  }
+
+  askConfirm(dialog: ConfirmDialogState): void {
+    this.confirmDialog = dialog;
+  }
+
+  closeConfirm(): void {
+    this.confirmDialog = null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Navigation & Global Actions
+  // ---------------------------------------------------------------------------
+
+  setTab(tab: NavTab): void {
+    this.activeTab = tab;
+    this.scheduleSave();
+  }
+
+  toggleSettings(): void {
+    this.settingsOpen = !this.settingsOpen;
+  }
+
+  setLiveTouchMode(on: boolean): void {
+    this.liveTouchMode = on;
+    this.scheduleSave();
+  }
+
+  async reconnectMidi(): Promise<void> {
+    if (!this.midi) return;
+    const ok = await this.midi.connect();
+    if (ok) {
+      this.ports = this.midi.getSlots();
+      this.engine?.onPortsChanged();
+      this.refreshSnapshotNow();
+      this.showToast('MIDI Connected', 'ok');
+    } else {
+      this.showToast(this.midiError || 'MIDI access unavailable', 'err', 3500);
+    }
+  }
+
+  reassignPortSlot(deviceName: string, targetSlot: number): void {
+    this.midi?.reassignSlot(deviceName, targetSlot);
+    this.scheduleSave();
+  }
+
+  setClockSource(src: 'auto' | 'manual'): void {
+    this.clock.setSource(src);
+    this.clockSource = src;
+    this.bpm = this.clock.getBpm(performance.now());
+    this.clockLocked = this.clock.isClockLocked(performance.now());
+  }
+
+  setManualBpm(val: number): void {
+    this.clock.setManualBpm(val);
+    this.bpm = this.clock.getBpm(performance.now());
+  }
+
+  tapTempo(): void {
+    const b = this.clock.tap(performance.now());
+    this.clock.setSource('manual');
+    this.clockSource = 'manual';
+    this.bpm = b;
+    this.clockLocked = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Engine Commands: System, Sync, Snapshots, Morph, Live Touch
+  // ---------------------------------------------------------------------------
+
+  setArmed(val: boolean): void {
+    this.engine?.setArmed(val);
+    this.refreshSnapshotNow();
+    void this.syncWakeLock();
+    this.scheduleSave();
+    this.showToast(val ? 'OUTPUT ARMED' : 'SAFE MODE (MUTED)', val ? 'ok' : 'warn');
+  }
+
+  updateConfig(partial: Partial<GreiprConfig>): void {
+    this.engine?.applyConfig(partial);
+    this.refreshSnapshotNow();
+    this.scheduleSave();
+  }
+
+  requestIdentify(): void {
+    this.engine?.requestIdentify();
+    this.showToast('Identifying Digitakt II...', 'info');
+  }
+
+  requestSettings(runSync = false): void {
+    this.engine?.requestSettings(runSync);
+    this.showToast('Reading DT2 0x54 Settings...', 'info');
+  }
+
+  requestSync(mode?: 'smart' | 'active' | 'full'): void {
+    if (!this.snapshot?.dt2_connected) {
+      this.showToast('Digitakt II not connected', 'warn');
+      return;
+    }
+    this.engine?.requestSnapshot(mode);
+    this.refreshSnapshotNow();
+  }
+
+  panicReset(): void {
+    this.engine?.panicReset();
+    this.refreshSnapshotNow();
+    this.showToast('PANIC RESET', 'warn');
+  }
+
+  selectSnapSlot(slot: number): void {
+    this.engine?.setActiveSnapSlot(slot);
+    this.refreshSnapshotNow();
+  }
+
+  recallSnapshot(slot: number): void {
+    if (!this.engine) return;
+    const count = this.engine.recallSnapshot(slot);
+    this.refreshSnapshotNow();
+    const label = slot === 0 ? 'LS' : `S${slot}`;
+    if (count > 0) {
+      this.showToast(`LOAD ${label} (${count})`, 'ok');
+    } else {
+      this.showToast(`${label} empty`, 'warn');
+    }
+  }
+
+  captureSnapshot(slot: number): void {
+    if (!this.engine || slot < 1 || slot > 4) return;
+    const count = this.engine.captureSnapshot(slot);
+    this.refreshSnapshotNow();
+    this.scheduleSave();
+    this.showToast(`SAVED S${slot} (${count} params)`, 'ok');
+  }
+
+  clearSnapshot(slot: number): void {
+    if (!this.engine || slot < 1 || slot > 4) return;
+    this.engine.clearSnapshot(slot);
+    this.refreshSnapshotNow();
+    this.scheduleSave();
+    this.showToast(`CLEARED S${slot}`, 'info');
+  }
+
+  setMorph(pos: number, slot?: number): void {
+    this.engine?.setMorph(pos, slot ?? this.snapshot?.active_snap_slot ?? 1);
+    this.scheduleSnapshot();
+  }
+
+  resetMorph(): void {
+    this.engine?.resetMorph();
+    this.refreshSnapshotNow();
+  }
+
+  touchSetMappingNorm(index0: number, norm: number): void {
+    this.engine?.touchSetMappingNorm(index0, norm);
+    this.scheduleSnapshot();
+  }
+
+  formatParamValue(paramId: string, rawVal: number | null, machineId?: string | null): string {
+    return this.engine?.formatParamValue(paramId, rawVal, machineId) ?? String(rawVal ?? '--');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Engine Commands: CTRL Mappings
+  // ---------------------------------------------------------------------------
+
+  addMapping(spec: Partial<Mapping>): Mapping | null {
+    if (!this.engine) return null;
+    const added = this.engine.addMapping(spec);
+    this.refreshSnapshotNow();
+    this.selectedMappingIdx = (this.snapshot?.mappings.length ?? 1) - 1;
+    this.scheduleSave();
+    return added;
+  }
+
+  replaceMapping(index0: number, spec: Partial<Mapping>): Mapping | null {
+    if (!this.engine) return null;
+    const updated = this.engine.replaceMapping(index0, spec);
+    this.refreshSnapshotNow();
+    this.scheduleSave();
+    return updated;
+  }
+
+  deleteMapping(index0: number): void {
+    if (!this.engine) return;
+    this.engine.deleteMapping(index0);
+    this.refreshSnapshotNow();
+    const len = this.snapshot?.mappings.length ?? 0;
+    if (len === 0) {
+      this.selectedMappingIdx = null;
+    } else if (this.selectedMappingIdx !== null && this.selectedMappingIdx >= len) {
+      this.selectedMappingIdx = len - 1;
+    }
+    this.scheduleSave();
+    this.showToast('Mapping deleted', 'info');
+  }
+
+  toggleMapping(index0: number): void {
+    this.engine?.toggleMapping(index0);
+    this.refreshSnapshotNow();
+    this.scheduleSave();
+  }
+
+  reorderMapping(from0: number, to0: number): void {
+    if (!this.engine) return;
+    if (this.engine.reorderMapping(from0, to0)) {
+      if (this.selectedMappingIdx === from0) {
+        this.selectedMappingIdx = to0;
+      }
+      this.refreshSnapshotNow();
+      this.scheduleSave();
+    }
+  }
+
+  dupMappingNextTrack(index0: number): void {
+    if (!this.engine) return;
+    const copy = this.engine.dupMappingNextTrack(index0);
+    if (copy) {
+      this.refreshSnapshotNow();
+      this.selectedMappingIdx = (this.snapshot?.mappings.length ?? 1) - 1;
+      this.scheduleSave();
+      this.showToast(`Duplicated: ${copy.name}`, 'ok');
+    }
+  }
+
+  mirrorMappingToFdbk(index0: number): void {
+    if (!this.engine) return;
+    const rule = this.engine.mirrorMappingToFdbk(index0);
+    if (rule) {
+      this.refreshSnapshotNow();
+      this.selectedFeedbackIdx = (this.snapshot?.feedback_rules.length ?? 1) - 1;
+      this.scheduleSave();
+      this.showToast(`Mirrored to FDBK: ${rule.name}`, 'ok');
+    } else {
+      this.showToast('Cannot mirror this mapping to FDBK', 'warn');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Engine Commands: FDBK Rules
+  // ---------------------------------------------------------------------------
+
+  addFeedback(spec: Partial<FeedbackRule>): FeedbackRule | null {
+    if (!this.engine) return null;
+    const added = this.engine.addFeedback(spec);
+    this.refreshSnapshotNow();
+    this.selectedFeedbackIdx = (this.snapshot?.feedback_rules.length ?? 1) - 1;
+    this.scheduleSave();
+    return added;
+  }
+
+  replaceFeedback(index0: number, spec: Partial<FeedbackRule>): FeedbackRule | null {
+    if (!this.engine) return null;
+    const updated = this.engine.replaceFeedback(index0, spec);
+    this.refreshSnapshotNow();
+    this.scheduleSave();
+    return updated;
+  }
+
+  deleteFeedback(index0: number): void {
+    if (!this.engine) return;
+    this.engine.deleteFeedback(index0);
+    this.refreshSnapshotNow();
+    const len = this.snapshot?.feedback_rules.length ?? 0;
+    if (len === 0) {
+      this.selectedFeedbackIdx = null;
+    } else if (this.selectedFeedbackIdx !== null && this.selectedFeedbackIdx >= len) {
+      this.selectedFeedbackIdx = len - 1;
+    }
+    this.scheduleSave();
+    this.showToast('Feedback rule deleted', 'info');
+  }
+
+  toggleFeedback(index0: number): void {
+    this.engine?.toggleFeedback(index0);
+    this.refreshSnapshotNow();
+    this.scheduleSave();
+  }
+
+  previewFeedback(rule: Partial<FeedbackRule>, testVal = 127): void {
+    this.engine?.previewFeedback(rule, testVal);
+  }
+
+  pushAllFeedback(): void {
+    if (!this.engine) return;
+    const n = this.engine.refreshAllFeedback();
+    this.showToast(`PUSHED ${n} LEDs`, 'ok');
+  }
+
+  // ---------------------------------------------------------------------------
+  // MIDI Learn
+  // ---------------------------------------------------------------------------
+
+  startLearn(
+    mode: 'src' | 'gate' | 'dst' | 'fdbk_src' | 'fdbk_dst',
+    handler: (cap: LearnCapture) => void,
+  ): void {
+    this.learnHandler = handler;
+    this.engine?.startLearn(mode);
+    this.refreshSnapshotNow();
+  }
+
+  stopLearn(): void {
+    this.learnHandler = null;
+    this.engine?.stopLearn();
+    this.refreshSnapshotNow();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Profiles (PRFL)
+  // ---------------------------------------------------------------------------
+
+  async refreshProfilesList(): Promise<void> {
+    this.profiles = await this.storage.listProfiles(this.profileSort);
+  }
+
+  async setProfileSort(sort: ProfileSortMode): Promise<void> {
+    this.profileSort = sort;
+    await this.refreshProfilesList();
+  }
+
+  async createNewProfile(customName?: string): Promise<void> {
+    if (!this.engine) return;
+    const name = customName?.trim()
+      ? this.storage.sanitizeName(customName.trim())
+      : await this.storage.generateProfileName();
+    const empty: ProfileData = { schema: 2, mappings: [], feedback_rules: [], snapshots: {} };
+    const safe = await this.storage.saveProfile(name, empty);
+    this.engine.loadProfile(empty, safe, false);
+    this.selectedMappingIdx = null;
+    this.selectedFeedbackIdx = null;
+    await this.refreshProfilesList();
+    this.refreshSnapshotNow();
+    await this.persistSession();
+    this.showToast(`Created ${safe}`, 'ok');
+  }
+
+  async loadProfileByName(name: string): Promise<void> {
+    if (!this.engine) return;
+    const data = await this.storage.loadProfile(name);
+    if (!data) {
+      this.showToast(`Profile "${name}" not found`, 'err');
+      return;
+    }
+    this.engine.loadProfile(data, name, false);
+    this.selectedMappingIdx = data.mappings.length > 0 ? 0 : null;
+    this.selectedFeedbackIdx = data.feedback_rules.length > 0 ? 0 : null;
+    this.refreshSnapshotNow();
+    await this.persistSession();
+    this.showToast(`Loaded ${name}`, 'ok');
+  }
+
+  async saveActiveProfile(): Promise<void> {
+    if (!this.engine) return;
+    const name =
+      this.snapshot?.config.active_profile || (await this.storage.generateProfileName());
+    const data = this.engine.exportProfile();
+    const safe = await this.storage.saveProfile(name, data);
+    this.engine.setActiveProfileName(safe);
+    this.engine.clearDirty();
+    await this.refreshProfilesList();
+    this.refreshSnapshotNow();
+    await this.persistSession();
+    this.showToast(`Saved ${safe}`, 'ok');
+  }
+
+  async cloneProfile(sourceName?: string, newName?: string): Promise<void> {
+    if (!this.engine) return;
+    const baseData = sourceName
+      ? await this.storage.loadProfile(sourceName)
+      : this.engine.exportProfile();
+    if (!baseData) return;
+    const targetName = newName?.trim()
+      ? this.storage.sanitizeName(newName.trim())
+      : await this.storage.generateProfileName();
+    const safe = await this.storage.saveProfile(targetName, baseData);
+    await this.refreshProfilesList();
+    this.showToast(`Cloned -> ${safe}`, 'ok');
+  }
+
+  async renameProfile(oldName: string, newName: string): Promise<void> {
+    if (!this.engine) return;
+    const safeNew = this.storage.sanitizeName(newName.trim());
+    if (!safeNew || safeNew === oldName) return;
+    const data = await this.storage.loadProfile(oldName);
+    if (!data) return;
+    await this.storage.saveProfile(safeNew, data);
+    await this.storage.deleteProfile(oldName);
+    if (this.snapshot?.config.active_profile === oldName) {
+      this.engine.setActiveProfileName(safeNew);
+      this.refreshSnapshotNow();
+      await this.persistSession();
+    }
+    await this.refreshProfilesList();
+    this.showToast(`Renamed -> ${safeNew}`, 'ok');
+  }
+
+  async deleteProfileByName(name: string): Promise<void> {
+    if (this.snapshot?.config.active_profile === name) {
+      this.showToast('Active profile is locked', 'warn');
+      return;
+    }
+    await this.storage.deleteProfile(name);
+    await this.refreshProfilesList();
+    this.showToast(`Deleted ${name}`, 'info');
+  }
+
+  async importLuaProfile(
+    fileName: string,
+    luaSource: string,
+  ): Promise<ValidationReport & { savedName?: string }> {
+    if (!this.engine) {
+      return { ok: false, errors: ['Engine not ready'], warnings: [] };
+    }
+    const res = this.engine.parseLuaProfile(luaSource);
+    if (!res.ok || !res.data) {
+      return { ok: false, errors: res.errors, warnings: res.warnings };
+    }
+    const baseName = fileName.replace(/\.lua$/i, '');
+    const safe = await this.storage.saveProfile(baseName, res.data);
+    await this.refreshProfilesList();
+    this.showToast(`Imported ${safe}.lua`, 'ok');
+    return { ok: true, errors: [], warnings: res.warnings, savedName: safe };
+  }
+
+  async exportProfileAsLua(name?: string): Promise<{ filename: string; content: string } | null> {
+    if (!this.engine) return null;
+    const targetName = name || this.snapshot?.config.active_profile || 'greipr_profile';
+    const data = name ? await this.storage.loadProfile(name) : this.engine.exportProfile();
+    if (!data) return null;
+    const content = this.engine.serializeLuaProfile(data);
+    return { filename: `${this.storage.sanitizeName(targetName)}.lua`, content };
+  }
+
+  async exportFullBackup(): Promise<string> {
+    return this.storage.exportBackupBundle();
+  }
+
+  // Test/Demo helper: inject synthetic MIDI from UI when no hardware is plugged in
+  injectDemoMidi(slot: number, bytes: number[]): void {
+    this.engine?.onMidi(slot, new Uint8Array(bytes));
+    this.refreshSnapshotNow();
+  }
+
+  destroy(): void {
+    if (this.worker) {
+      this.worker.postMessage({ type: 'stop' });
+      this.worker.terminate();
+      this.worker = null;
+    }
+    if (this.fallbackTimer) {
+      clearInterval(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+    this.wakeLock.destroy();
+    this.midi?.destroy();
+    this.engine?.destroy();
+    this.engine = null;
+  }
+}
+
+export const greipr = new GreiprAppStore();
