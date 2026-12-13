@@ -331,8 +331,10 @@ function M.new(deps)
     mru_slots = {}, -- up to 12 mapping IDs in stable visual rows
     mru_times = {}, -- mapping_id -> timestamp_ms
     mru_seq = {}, -- mapping_id -> monotonic trigger counter
+    mru_source_norm = {}, -- mapping_id -> last physical source norm (0..1)
     mru_seq_counter = 0,
     snapshots = {}, -- [0]=LSTSNC auto full-sync, [1..4]=user scene snapshots
+    snap_exclude = {}, -- param state_key -> true (excluded from S1..S4 snapshots)
     morph = {
       active = false,
       pos = 0,
@@ -621,15 +623,90 @@ function Router:get_recent_entries(limit)
   return list
 end
 
+function Router:is_snap_excluded(key)
+  if not key then return false end
+  return self.snap_exclude ~= nil and self.snap_exclude[key] == true
+end
+
+function Router:set_snap_excluded(key, excluded)
+  if type(key) ~= "string" or key == "" then return false, "invalid" end
+  self.snap_exclude = self.snap_exclude or {}
+  local want = (excluded == true)
+  local prev = (self.snap_exclude[key] == true)
+  if want == prev then return true, "unchanged" end
+  if not want then
+    if self:count_snapshot_keys() >= M.MAX_SNAP_PARAMS then
+      return false, "limit"
+    end
+    self.snap_exclude[key] = nil
+  else
+    self.snap_exclude[key] = true
+  end
+  self.dirty = true
+  self.on_change("snap_exclude_changed")
+  return true, "ok"
+end
+
+function Router:toggle_snap_excluded(key)
+  return self:set_snap_excluded(key, not self:is_snap_excluded(key))
+end
+
+-- Auto-excludes newly introduced destination keys on `mapping` if including them
+-- would exceed MAX_SNAP_PARAMS (24), keeping all existing snapshot params intact.
+function Router:enforce_snap_limit_for(mapping, mapping_idx)
+  local auto_excluded = {}
+  if not mapping or mapping.enabled == false or mapping.snap_include == false then
+    return auto_excluded
+  end
+  self.snap_exclude = self.snap_exclude or {}
+  local used_keys = {}
+  local used_count = 0
+  for i, m in ipairs(self.mappings or {}) do
+    if i ~= mapping_idx and m.enabled ~= false and m.snap_include ~= false then
+      for _, t in ipairs(m.targets or {}) do
+        if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
+          local k = self:state_key(t)
+          if k and not self.snap_exclude[k] and not used_keys[k] then
+            used_keys[k] = true
+            used_count = used_count + 1
+          end
+        end
+      end
+    end
+  end
+
+  local seen_new = {}
+  for _, t in ipairs(mapping.targets or {}) do
+    if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
+      local k = self:state_key(t)
+      if k and not used_keys[k] and not self.snap_exclude[k] and not seen_new[k] then
+        seen_new[k] = true
+        if used_count < M.MAX_SNAP_PARAMS then
+          used_keys[k] = true
+          used_count = used_count + 1
+        else
+          self.snap_exclude[k] = true
+          auto_excluded[#auto_excluded + 1] = k
+        end
+      end
+    end
+  end
+  if #auto_excluded > 0 then
+    self.on_change("snap_exclude_changed")
+  end
+  return auto_excluded
+end
+
 function Router:count_snapshot_keys(override_mapping, replace_idx)
   local keys = {}
   local count = 0
+  local excl = self.snap_exclude or {}
   local function add_mapping(m)
     if not m or m.enabled == false or m.snap_include == false then return end
     for _, t in ipairs(m.targets or {}) do
       if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
         local k = self:state_key(t)
-        if k and not keys[k] then
+        if k and not excl[k] and not keys[k] then
           keys[k] = true
           count = count + 1
         end
@@ -653,9 +730,11 @@ function Router:capture_snapshot(slot_idx, include_all, silent)
   local values = {}
   local targets = {}
   local count = 0
+  local excl = self.snap_exclude or {}
   local function record_target(t)
     if not t or meta_engine.is_meta_target(t) or meta_engine.is_sys_source(t) then return end
     local k = self:state_key(t)
+    if slot_idx ~= 0 and k and excl[k] then return end
     if k and values[k] == nil and self.param_state[k] ~= nil then
       values[k] = self.param_state[k]
       targets[k] = clone_target(t)
@@ -1138,6 +1217,7 @@ function Router:load_profile_data(data)
   self.mappings = {}
   self.feedback_rules = {}
   self.snapshots = {}
+  self.snap_exclude = {}
   self.pickup_state = {}
   self.scale_state = {}
   self.rel_base = {}
@@ -1154,6 +1234,7 @@ function Router:load_profile_data(data)
   self.mru_slots = {}
   self.mru_times = {}
   self.mru_seq = {}
+  self.mru_source_norm = {}
   local max_id = 0
 
   for _, raw in ipairs((data and data.mappings) or {}) do
@@ -1232,6 +1313,14 @@ function Router:load_profile_data(data)
     end
   end
 
+  if data and type(data.snap_exclude) == "table" then
+    for k, v in pairs(data.snap_exclude) do
+      if type(k) == "string" and v == true then
+        self.snap_exclude[k] = true
+      end
+    end
+  end
+
   self.dirty = false
   self:reset_morph()
   self:resolve_port_bindings()
@@ -1298,6 +1387,13 @@ function Router:export_profile_data()
       out.snapshots[si] = { values = vals, targets = tgts, count = snap.count or 0, ts = snap.ts or 0 }
     end
   end
+  if self.snap_exclude and next(self.snap_exclude) ~= nil then
+    local excl = {}
+    for k, v in pairs(self.snap_exclude) do
+      if v == true then excl[k] = true end
+    end
+    out.snap_exclude = excl
+  end
   return out
 end
 
@@ -1333,6 +1429,13 @@ function Router:export_config()
     else
       out[k] = v
     end
+  end
+  if self.snap_exclude and next(self.snap_exclude) ~= nil then
+    local excl = {}
+    for k, v in pairs(self.snap_exclude) do
+      if v == true then excl[k] = true end
+    end
+    out.snap_exclude = excl
   end
   return out
 end
@@ -1404,6 +1507,16 @@ function Router:send_target(target, value, origin_source, owner_pkey)
 end
 
 function Router:route_mapping(mapping, event)
+  if mapping and mapping.id and mapping.id > 0 and event then
+    local is_rel = mapping.source and mapping.source.enc_fmt ~= nil
+    if not is_rel then
+      if event.type == "note_off" then
+        self.mru_source_norm[mapping.id] = 0
+      elseif event.normalized ~= nil then
+        self.mru_source_norm[mapping.id] = event.normalized
+      end
+    end
+  end
   mode_engine.route_mapping(self, mapping, event)
 end
 
