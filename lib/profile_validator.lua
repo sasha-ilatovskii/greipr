@@ -64,7 +64,7 @@ function M.validate(data, deps)
   local function warn(msg) warnings[#warnings + 1] = msg end
 
   if type(data) ~= "table" then
-    err("Profile must be a Lua table")
+    err("Profile must be a YAML mapping")
     return { ok = false, errors = errors, warnings = warnings, stats = { mappings = 0, feedback_rules = 0, snap_keys = 0 } }
   end
 
@@ -91,6 +91,7 @@ function M.validate(data, deps)
 
   local snap_keys = {}
   local snap_count = 0
+  local snap_exclude = type(data.snap_exclude) == "table" and data.snap_exclude or {}
   local seen_sources = {}
   local mappings = type(data.mappings) == "table" and data.mappings or {}
 
@@ -196,7 +197,7 @@ function M.validate(data, deps)
                   end
                   if count_snap then
                     local sk = target_state_key(dt2, meta, t)
-                    if sk and not snap_keys[sk] then
+                    if sk and not snap_exclude[sk] and not snap_keys[sk] then
                       snap_keys[sk] = true
                       snap_count = snap_count + 1
                     end

@@ -21,7 +21,7 @@ Greipr sits between your external MIDI controllers (faders, pots, relative encod
   - **100% read-only**: Greipr never sends SysEx write (`0x5n`) messages to your Digitakt II.
 - **Snapshots & Morphing**: capture up to 4 scene snapshots (`S1..S4`) plus auto-captured `LSTSNC`, recall or smoothly morph between them from a fader/knob.
 - **Outgoing LED Feedback (`FBCK`)**: drive controller LEDs, rings, and buttons (`value`, `gate`, `range`) directly from Digitakt II state.
-- **Profiles**: save, load, sort, switch, and import declarative `.lua` profiles via `~/dust/data/greipr/import/` (stored in `~/dust/data/greipr/profiles/`).
+- **Profiles**: save, load, sort, switch, and import declarative `.yaml` profiles via `~/dust/data/greipr/import/` (stored as ready-to-edit YAML in `~/dust/data/greipr/profiles/`).
 
 ---
 

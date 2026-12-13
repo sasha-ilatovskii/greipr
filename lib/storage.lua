@@ -1,7 +1,49 @@
--- Persistent storage for greipr config and mapping profiles.
--- Uses norns tab.save / tab.load when available, with a pure-Lua fallback for desktop tests.
+-- Persistent storage for greipr config, session, and YAML mapping profiles.
+-- Internal runtime files (config.lua, session.lua) use norns tab.save / tab.load
+-- with a pure-Lua fallback for desktop tests.
+-- User-facing mapping profiles are stored and imported strictly as YAML (.yaml / .yml).
 
 local M = {}
+
+local function load_local(rel_path, mod_name)
+  local info = debug.getinfo(1, "S")
+  local src = info and info.source or ""
+  if string.sub(src, 1, 1) == "@" then
+    local dir = string.match(src, "^@(.+)/[^/]+%.lua$")
+    if dir then
+      local chunk, err = loadfile(dir .. "/" .. rel_path .. ".lua")
+      if chunk then return chunk() end
+      error("greipr: failed loading " .. rel_path .. ": " .. tostring(err))
+    end
+  end
+  return require(mod_name)
+end
+
+local yaml = load_local("yaml", "lib.yaml")
+
+local PROFILE_YAML_OPTS = {
+  indent = 2,
+  force_map_keys = { snapshots = true, values = true, snapshot_targets = true, snap_exclude = true },
+  empty_seq_keys = { mappings = true, feedback_rules = true, targets = true, dests = true },
+  key_order = {
+    _root = { "schema", "updated_at", "mappings", "feedback_rules", "snapshots", "snap_exclude" },
+    mappings_item = { "id", "name", "enabled", "snap_include", "source", "targets" },
+    source = {
+      "port_name", "port", "type", "enc_fmt", "channel", "number", "mode",
+      "gate_type", "gate_port", "gate_channel", "gate_number", "gate_timeout_ms",
+      "track", "parameter_id",
+    },
+    targets_item = {
+      "track", "parameter_id", "mode", "min", "max", "range_rel", "curve", "invert",
+      "mom", "enc_scale", "nudge_step", "nudge_cycle", "attr_beats", "attr_return",
+      "meta_arg", "meta_arg2",
+    },
+    feedback_rules_item = { "id", "name", "enabled", "source", "dests", "dest", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
+    dests_item = { "port_name", "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
+    dest = { "port_name", "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
+    snapshots_entry = { "ts", "count", "values", "targets" },
+  },
+}
 
 local function has_norns_tab()
   return type(_G.tab) == "table" and type(_G.tab.save) == "function" and type(_G.tab.load) == "function"
@@ -93,6 +135,35 @@ local function load_table(path)
   return nil
 end
 
+local function load_yaml_table(path)
+  if not file_exists(path) then return nil, "File not found" end
+  local data, err = yaml.load_file(path)
+  if err then return nil, err end
+  if type(data) ~= "table" then
+    return nil, "Profile YAML root must be a mapping"
+  end
+  return data, nil
+end
+
+local function match_yaml_basename(filename)
+  return string.match(filename, "^(.+)%.[yY][aA]?[mM][lL]$")
+end
+
+M.PROFILE_YAML_OPTS = PROFILE_YAML_OPTS
+
+function M.encode_profile_yaml(data)
+  return yaml.encode(data, PROFILE_YAML_OPTS)
+end
+
+function M.decode_profile_yaml(str)
+  local data, err = yaml.decode(str)
+  if err then return nil, err end
+  if type(data) ~= "table" then
+    return nil, "Profile YAML root must be a mapping"
+  end
+  return data, nil
+end
+
 function M.new(base_dir)
   local root = base_dir
   if not root then
@@ -116,8 +187,16 @@ function M.new(base_dir)
     dirs_ready = true
   end
 
-  function store.load_lua_table(path)
-    return load_table(path)
+  function store.encode_profile_yaml(data)
+    return M.encode_profile_yaml(data)
+  end
+
+  function store.decode_profile_yaml(str)
+    return M.decode_profile_yaml(str)
+  end
+
+  function store.load_profile_file(path)
+    return load_yaml_table(path)
   end
 
   function store.save_config(cfg)
@@ -141,7 +220,15 @@ function M.new(base_dir)
   function store.profile_path(name)
     local safe = tostring(name or "profile"):gsub("[^%w_%-]", "_")
     if safe == "" then safe = "profile" end
-    return profiles_dir .. "/" .. safe .. ".lua", safe
+    return profiles_dir .. "/" .. safe .. ".yaml", safe
+  end
+
+  local function resolve_existing_profile_path(name)
+    local path, safe = store.profile_path(name)
+    if file_exists(path) then return path, safe end
+    local yml_path = profiles_dir .. "/" .. safe .. ".yml"
+    if file_exists(yml_path) then return yml_path, safe end
+    return path, safe
   end
 
   function store.save_profile(name, data)
@@ -150,23 +237,35 @@ function M.new(base_dir)
     local copy = {}
     for k, v in pairs(data or {}) do copy[k] = v end
     copy.updated_at = tonumber(copy.updated_at) or os.time()
-    save_table(copy, path)
+    yaml.save_file(copy, path, PROFILE_YAML_OPTS)
+    local legacy_yml = profiles_dir .. "/" .. safe .. ".yml"
+    if file_exists(legacy_yml) then
+      os.remove(legacy_yml)
+    end
     return safe
   end
 
   function store.load_profile(name)
-    local path = store.profile_path(name)
-    return load_table(path)
+    local path = resolve_existing_profile_path(name)
+    return load_yaml_table(path)
   end
 
   function store.delete_profile(name)
-    local path = store.profile_path(name)
-    if not file_exists(path) then return false end
-    os.remove(path)
-    return true
+    local path, safe = store.profile_path(name)
+    local yml_path = profiles_dir .. "/" .. safe .. ".yml"
+    local removed = false
+    if file_exists(path) then
+      os.remove(path)
+      removed = true
+    end
+    if file_exists(yml_path) then
+      os.remove(yml_path)
+      removed = true
+    end
+    return removed
   end
 
-  local function scan_lua_files(dir)
+  local function scan_dir(dir)
     local files = {}
     if type(_G.util) == "table" and type(_G.util.scandir) == "function" then
       files = _G.util.scandir(dir) or {}
@@ -182,12 +281,12 @@ function M.new(base_dir)
     return files
   end
 
-  -- Validates and imports a standalone .lua profile file into profiles/<name>.lua.
+  -- Validates and imports a standalone .yaml / .yml profile file into profiles/<name>.yaml.
   function store.validate_and_import_file(src_path, target_name, validator_fn)
     store.ensure_dirs()
-    local data = load_table(src_path)
+    local data, load_err = load_yaml_table(src_path)
     if not data then
-      return false, { ok = false, errors = { "Invalid Lua table or unreadable file" }, warnings = {} }
+      return false, { ok = false, errors = { load_err or "Invalid YAML profile or unreadable file" }, warnings = {} }
     end
     if validator_fn then
       local report = validator_fn(data)
@@ -201,13 +300,13 @@ function M.new(base_dir)
     return true, { name = safe, report = { ok = true, errors = {}, warnings = {} } }
   end
 
-  -- Scans import/*.lua, validates each file, moves valid ones into profiles/, and logs errors to .err.txt.
+  -- Scans import/*.yaml and import/*.yml, validates each file, moves valid ones into profiles/, and logs errors to .err.txt.
   function store.import_inbox(validator_fn)
     store.ensure_dirs()
-    local files = scan_lua_files(import_dir)
+    local files = scan_dir(import_dir)
     local imported, failed = {}, {}
     for _, line in ipairs(files) do
-      local name = string.match(line, "^(.+)%.lua$")
+      local name = match_yaml_basename(line)
       if name then
         local src_path = import_dir .. "/" .. line
         local ok, res = store.validate_and_import_file(src_path, name, validator_fn)
@@ -232,12 +331,13 @@ function M.new(base_dir)
     store.ensure_dirs()
     local entries = {}
     local seen = {}
-    local files = scan_lua_files(profiles_dir)
+    local files = scan_dir(profiles_dir)
     for _, line in ipairs(files) do
-      local name = string.match(line, "^(.+)%.lua$")
+      local name = match_yaml_basename(line)
       if name and not seen[name] then
         seen[name] = true
-        local tbl = load_table(profiles_dir .. "/" .. name .. ".lua")
+        local path = resolve_existing_profile_path(name)
+        local tbl = load_yaml_table(path)
         entries[#entries + 1] = {
           name = name,
           updated_at = (tbl and tonumber(tbl.updated_at)) or 0,
