@@ -64,6 +64,12 @@ export interface SelectPickerState {
   onSelect: (value: string) => void;
 }
 
+export interface DraftLeaveGuard {
+  title: string;
+  message: string;
+  onDiscard: () => void;
+}
+
 class GreiprAppStore {
   // Boot & readiness
   ready = $state(false);
@@ -102,6 +108,7 @@ class GreiprAppStore {
   confirmDialog = $state<ConfirmDialogState | null>(null);
   numpad = $state<NumpadState | null>(null);
   selectPicker = $state<SelectPickerState | null>(null);
+  draftLeaveGuard: (() => DraftLeaveGuard | null) | null = null;
 
   // Internal services
   private engine: GreiprWasmEngine | null = null;
@@ -392,14 +399,52 @@ class GreiprAppStore {
   // ---------------------------------------------------------------------------
 
   setTab(tab: NavTab): void {
-    this.numpad = null;
-    this.selectPicker = null;
-    this.settingsOpen = false;
-    this.activeTab = tab;
-    this.scheduleSave();
+    if (!this.settingsOpen && this.activeTab === tab) return;
+    const apply = () => {
+      this.numpad = null;
+      this.selectPicker = null;
+      this.settingsOpen = false;
+      this.activeTab = tab;
+      this.scheduleSave();
+    };
+    const guard = this.draftLeaveGuard?.() ?? null;
+    if (guard) {
+      this.askConfirm({
+        title: guard.title,
+        message: guard.message,
+        confirmLabel: 'DISCARD',
+        danger: true,
+        onConfirm: () => {
+          guard.onDiscard();
+          this.draftLeaveGuard = null;
+          apply();
+        },
+      });
+      return;
+    }
+    apply();
   }
 
   toggleSettings(): void {
+    if (!this.settingsOpen) {
+      const guard = this.draftLeaveGuard?.() ?? null;
+      if (guard) {
+        this.askConfirm({
+          title: guard.title,
+          message: guard.message,
+          confirmLabel: 'DISCARD',
+          danger: true,
+          onConfirm: () => {
+            guard.onDiscard();
+            this.draftLeaveGuard = null;
+            this.numpad = null;
+            this.selectPicker = null;
+            this.settingsOpen = true;
+          },
+        });
+        return;
+      }
+    }
     this.numpad = null;
     this.selectPicker = null;
     this.settingsOpen = !this.settingsOpen;

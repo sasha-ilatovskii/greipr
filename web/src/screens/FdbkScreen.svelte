@@ -63,6 +63,8 @@
       ? window.matchMedia("(orientation: landscape)").matches
       : false,
   );
+  const isSplitView = $derived(isLandscape || !isNarrowViewport);
+  let listBodyEl = $state<HTMLDivElement | null>(null);
   let draft = $state<FeedbackRule | null>(null);
   let draftIsNew = $state(false);
   let draftIndex = $state<number | null>(null);
@@ -91,6 +93,18 @@
     sync();
     mqNarrow.addEventListener("change", sync);
     mqLand.addEventListener("change", sync);
+    greipr.draftLeaveGuard = () =>
+      draftDirty
+        ? {
+            title: "DISCARD DRAFT?",
+            message: "Discard unsaved edits to this feedback rule?",
+            onDiscard: () => {
+              greipr.stopLearn();
+              draftDirty = false;
+              draftIsNew = false;
+            },
+          }
+        : null;
     return () => {
       mqNarrow.removeEventListener("change", sync);
       mqLand.removeEventListener("change", sync);
@@ -99,12 +113,13 @@
 
   $effect(() => {
     greipr.hideBottomBar =
-      (isNarrowViewport && !isLandscape && mobileView === "detail") ||
-      draftDirty;
+      !isLandscape &&
+      ((isNarrowViewport && mobileView === "detail") || draftDirty);
   });
 
   onDestroy(() => {
     greipr.hideBottomBar = false;
+    greipr.draftLeaveGuard = null;
     cancelRowHold();
     if (pendingSelectTimer) {
       clearTimeout(pendingSelectTimer);
@@ -190,6 +205,10 @@
   }
 
   function selectRule(idx: number) {
+    if (!draftIsNew && draftIndex === idx && draft !== null) {
+      mobileView = "detail";
+      return;
+    }
     if (draftDirty) {
       greipr.askConfirm({
         title: "DISCARD DRAFT?",
@@ -234,6 +253,7 @@
       greipr.showToast("Save or Cancel current draft first", "warn");
       return;
     }
+    if (selectMode) exitSelectMode();
     greipr.stopLearn();
     draft = {
       id: 0,
@@ -618,6 +638,15 @@
     return `${trkCode}: ${secCode}: ${parCode}`;
   }
 
+  function formatRuleCardDest(d: FeedbackDest): string {
+    const port = d.port ? String(d.port) : "*";
+    const type = d.type === "note" ? "N" : "CC";
+    const num = Number(d.number ?? 0);
+    const ch = Number(d.channel ?? 1);
+    const mode = (d.mode ?? "val").slice(0, 3).toUpperCase();
+    return `P${port} ${type}${num} ch${ch} [${mode}]`;
+  }
+
   function formatDestShort(dst: FeedbackDest): string {
     const port = dst.port ? `P${pad2(dst.port)}` : "NONE";
     const type = dst.type === "note" ? "NT" : "CC";
@@ -830,6 +859,28 @@
   });
 
   // Multi-select batch edit (scoped to filtered visible rules)
+  const showDraftRow = $derived(
+    isSplitView && !selectMode && draftIsNew && draft !== null,
+  );
+
+  $effect(() => {
+    const split = isSplitView;
+    const isNew = showDraftRow;
+    const activeIdx = draftIndex;
+    const container = listBodyEl;
+    if (!split || !container) return;
+    if (!isNew && activeIdx === null) return;
+    const raf = requestAnimationFrame(() => {
+      const target = isNew
+        ? container.querySelector<HTMLElement>('[data-draft-row="true"]')
+        : container.querySelector<HTMLElement>(
+            `[data-rule-index="${activeIdx}"]`,
+          );
+      target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(raf);
+  });
+
   const selectedVisibleItems = $derived(
     filteredRules.filter(({ r }) => selectedIds.includes(r.id)),
   );
@@ -1362,8 +1413,8 @@
       {/if}
     </header>
 
-    <div class="list-body scroll-y">
-      {#if filteredRules.length === 0}
+    <div class="list-body scroll-y" bind:this={listBodyEl}>
+      {#if filteredRules.length === 0 && !showDraftRow}
         <div class="empty-list">
           {rules.length === 0
             ? "No feedback rules yet.\nTap + NEW or mirror from CNTR."
@@ -1376,13 +1427,23 @@
             : "TAP EDIT  ·  2×TAP BYPASS  ·  HOLD FOR EXTRA ACTIONS"}
         </div>
         {#each filteredRules as { r: rule, index } (rule.id)}
-          {@const selected = !selectMode && !draftIsNew && draftIndex === index}
+          {@const isEditing =
+            isSplitView && !selectMode && !draftIsNew && draftIndex === index}
+          {@const isEditingDirty = isEditing && draftDirty}
+          {@const displayRule = isEditingDirty && draft ? draft : rule}
+          {@const displayDests =
+            isEditingDirty && draft
+              ? draft.dests.map(formatRuleCardDest)
+              : rule.dst_labels}
           {@const checked = selectMode && selectedIds.includes(rule.id)}
           {@const isExpanded = !selectMode && expandedRuleId === rule.id}
           {@const isHolding = holdingRuleId === rule.id}
           <article
             class="rule-item"
-            class:selected={selected || checked}
+            data-rule-index={index}
+            class:selected={checked}
+            class:editing={isEditing}
+            class:dirty={isEditingDirty}
             class:expanded={isExpanded}
           >
             <div class="rule-row-shell">
@@ -1407,6 +1468,7 @@
                 class:disabled={!rule.enabled}
                 role="button"
                 tabindex="0"
+                aria-current={isEditing ? "true" : undefined}
                 title={selectMode
                   ? "Tap to select / deselect"
                   : "Tap to edit • Double-tap to toggle • Hold for Clone / Del"}
@@ -1436,14 +1498,24 @@
                   </span>
                 {/if}
                 <div class="rule-src">
-                  <span class="src-code">{formatRuleCardSource(rule)}</span>
+                  <span class="src-code">
+                    {formatRuleCardSource(displayRule)}
+                  </span>
                   <span class="arrow">→</span>
                 </div>
                 <div class="rule-dests">
-                  {#each rule.dst_labels as lbl, di (di)}
+                  {#each displayDests as lbl, di (di)}
                     <span class="dest-code truncate">{lbl}</span>
                   {/each}
                 </div>
+                {#if isEditing}
+                  <div class="row-edit-meta" aria-hidden="true">
+                    {#if isEditingDirty}
+                      <span class="row-draft-badge">DRAFT</span>
+                    {/if}
+                    <span class="row-edit-arrow">▸</span>
+                  </div>
+                {/if}
               </div>
             </div>
             {#if isExpanded}
@@ -1472,6 +1544,36 @@
             {/if}
           </article>
         {/each}
+        {#if showDraftRow && draft}
+          <article class="rule-item draft-row" data-draft-row="true">
+            <div class="rule-row-shell">
+              <div class="led-bypass-btn draft-led" aria-hidden="true">
+                <span class="led-bar"></span>
+              </div>
+              <div
+                class="rule-row draft-card-row"
+                role="status"
+                aria-label="New feedback rule draft"
+              >
+                <div class="rule-src">
+                  <span class="src-code">{formatRuleCardSource(draft)}</span>
+                  <span class="arrow">→</span>
+                </div>
+                <div class="rule-dests">
+                  {#each draft.dests as dst, di (di)}
+                    <span class="dest-code truncate">
+                      {formatRuleCardDest(dst)}
+                    </span>
+                  {/each}
+                </div>
+                <div class="row-edit-meta" aria-hidden="true">
+                  <span class="row-draft-badge">DRAFT</span>
+                  <span class="row-edit-arrow">▸</span>
+                </div>
+              </div>
+            </div>
+          </article>
+        {/if}
       {/if}
     </div>
   </section>
@@ -2708,8 +2810,47 @@
     border-color: var(--section-accent);
   }
 
+  .rule-item.editing {
+    background: color-mix(
+      in srgb,
+      var(--section-accent) 26%,
+      var(--surface-card)
+    );
+    border-color: var(--section-accent);
+    box-shadow:
+      inset -3px 0 0 var(--section-accent),
+      0 0 0 1px color-mix(in srgb, var(--section-accent) 38%, transparent);
+  }
+
+  .rule-item.editing.dirty {
+    background: color-mix(
+      in srgb,
+      var(--accent-amber) 14%,
+      var(--surface-card)
+    );
+    border-color: var(--accent-amber);
+    box-shadow:
+      inset -3px 0 0 var(--accent-amber),
+      0 0 0 1px color-mix(in srgb, var(--accent-amber) 30%, transparent);
+  }
+
+  .rule-item.draft-row {
+    background: color-mix(
+      in srgb,
+      var(--accent-amber) 12%,
+      var(--surface-card)
+    );
+    border: 1px dashed var(--accent-amber);
+    box-shadow: inset -3px 0 0 var(--accent-amber);
+  }
+
   .rule-item.expanded {
     border-color: var(--section-accent);
+  }
+
+  .rule-item.editing .dest-code,
+  .rule-item.draft-row .dest-code {
+    color: var(--fg-0);
   }
 
   .rule-row-shell {
@@ -2752,6 +2893,16 @@
     box-shadow: 0 0 6px var(--section-border);
   }
 
+  .led-bypass-btn.draft-led {
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .led-bypass-btn.draft-led .led-bar {
+    background: var(--accent-amber);
+    box-shadow: 0 0 6px rgba(251, 230, 1, 0.45);
+  }
+
   .rule-row {
     position: relative;
     flex: 1;
@@ -2765,6 +2916,44 @@
     user-select: none;
     touch-action: pan-y;
     transition: opacity 0.14s ease;
+  }
+
+  .rule-row.draft-card-row {
+    cursor: default;
+  }
+
+  .row-edit-meta {
+    position: relative;
+    z-index: 1;
+    margin-left: auto;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    align-self: center;
+  }
+
+  .row-draft-badge {
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-amber);
+    color: #000000;
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    line-height: 1.3;
+  }
+
+  .row-edit-arrow {
+    font-size: 13px;
+    font-weight: 900;
+    line-height: 1;
+    color: var(--section-accent);
+  }
+
+  .rule-item.editing.dirty .row-edit-arrow,
+  .rule-item.draft-row .row-edit-arrow {
+    color: var(--accent-amber);
   }
 
   .rule-row.disabled {
