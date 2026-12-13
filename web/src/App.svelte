@@ -41,7 +41,14 @@
             ? "live"
             : "neutral",
   );
-  const showBottomBar = $derived(!greipr.hideBottomBar || greipr.settingsOpen);
+  let isLandscape = $state(
+    typeof window !== "undefined"
+      ? window.matchMedia("(orientation: landscape)").matches
+      : false,
+  );
+  const showBottomBar = $derived(
+    isLandscape || !greipr.hideBottomBar || greipr.settingsOpen,
+  );
 
   function onKeydown(e: KeyboardEvent) {
     const tag = (e.target as HTMLElement | null)?.tagName;
@@ -71,6 +78,15 @@
   onMount(() => {
     void greipr.init();
     window.addEventListener("keydown", onKeydown);
+    const mqLand = window.matchMedia("(orientation: landscape)");
+    const syncOrientation = () => {
+      isLandscape = mqLand.matches;
+    };
+    syncOrientation();
+    mqLand.addEventListener("change", syncOrientation);
+    return () => {
+      mqLand.removeEventListener("change", syncOrientation);
+    };
   });
 
   onDestroy(() => {

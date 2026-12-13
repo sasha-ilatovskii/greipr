@@ -67,6 +67,8 @@
       ? window.matchMedia("(orientation: landscape)").matches
       : false,
   );
+  const isSplitView = $derived(isLandscape || !isNarrowViewport);
+  let listBodyEl = $state<HTMLDivElement | null>(null);
 
   onMount(() => {
     const mqNarrow = window.matchMedia("(max-width: 859px)");
@@ -78,6 +80,19 @@
     sync();
     mqNarrow.addEventListener("change", sync);
     mqLand.addEventListener("change", sync);
+    greipr.draftLeaveGuard = () =>
+      draftDirty
+        ? {
+            title: "DISCARD DRAFT?",
+            message:
+              "You have unsaved edits in the current mapping draft. Discard changes?",
+            onDiscard: () => {
+              greipr.stopLearn();
+              draftDirty = false;
+              draftIsNew = false;
+            },
+          }
+        : null;
     return () => {
       mqNarrow.removeEventListener("change", sync);
       mqLand.removeEventListener("change", sync);
@@ -86,12 +101,13 @@
 
   $effect(() => {
     greipr.hideBottomBar =
-      (isNarrowViewport && !isLandscape && mobileView === "detail") ||
-      draftDirty;
+      !isLandscape &&
+      ((isNarrowViewport && mobileView === "detail") || draftDirty);
   });
 
   onDestroy(() => {
     greipr.hideBottomBar = false;
+    greipr.draftLeaveGuard = null;
     cancelRowHold();
     if (pendingSelectTimer) {
       clearTimeout(pendingSelectTimer);
@@ -228,6 +244,10 @@
   }
 
   function selectMapping(idx: number) {
+    if (!draftIsNew && draftIndex === idx && draft !== null) {
+      mobileView = "detail";
+      return;
+    }
     if (draftDirty) {
       greipr.askConfirm({
         title: "DISCARD DRAFT?",
@@ -278,6 +298,7 @@
       greipr.showToast("Save or Cancel current draft first", "warn");
       return;
     }
+    if (selectMode) exitSelectMode();
     greipr.stopLearn();
     savedMidiSource = null;
     draft = {
@@ -1159,6 +1180,28 @@
   });
 
   // Multi-select helpers (always scoped to currently filtered visible mappings)
+  const showDraftRow = $derived(
+    isSplitView && !selectMode && draftIsNew && draft !== null,
+  );
+
+  $effect(() => {
+    const split = isSplitView;
+    const isNew = showDraftRow;
+    const activeIdx = draftIndex;
+    const container = listBodyEl;
+    if (!split || !container) return;
+    if (!isNew && activeIdx === null) return;
+    const raf = requestAnimationFrame(() => {
+      const target = isNew
+        ? container.querySelector<HTMLElement>('[data-draft-row="true"]')
+        : container.querySelector<HTMLElement>(
+            `[data-map-index="${activeIdx}"]`,
+          );
+      target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(raf);
+  });
+
   const selectedVisibleItems = $derived(
     filteredMappings.filter(({ m }) => selectedIds.includes(m.id)),
   );
@@ -2065,8 +2108,8 @@
       {/if}
     </header>
 
-    <div class="list-body scroll-y">
-      {#if filteredMappings.length === 0}
+    <div class="list-body scroll-y" bind:this={listBodyEl}>
+      {#if filteredMappings.length === 0 && !showDraftRow}
         <div class="empty-list">
           {mappings.length === 0
             ? "No mappings yet.\nTap + NEW to start."
@@ -2079,7 +2122,10 @@
             : "TAP EDIT  ·  2×TAP BYPASS  ·  HOLD FOR EXTRA ACTIONS"}
         </div>
         {#each filteredMappings as { m, index } (m.id)}
-          {@const selected = !selectMode && !draftIsNew && draftIndex === index}
+          {@const isEditing =
+            isSplitView && !selectMode && !draftIsNew && draftIndex === index}
+          {@const isEditingDirty = isEditing && draftDirty}
+          {@const displayM = isEditingDirty && draft ? draft : m}
           {@const checked = selectMode && selectedIds.includes(m.id)}
           {@const isHot =
             snap?.last_routed_mapping_id === m.id &&
@@ -2088,7 +2134,10 @@
           {@const isHolding = holdingMappingId === m.id}
           <article
             class="map-item"
-            class:selected={selected || checked}
+            data-map-index={index}
+            class:selected={checked}
+            class:editing={isEditing}
+            class:dirty={isEditingDirty}
             class:hot={isHot}
             class:expanded={isExpanded}
           >
@@ -2112,6 +2161,7 @@
                 class:disabled={!m.enabled}
                 role="button"
                 tabindex="0"
+                aria-current={isEditing ? "true" : undefined}
                 title={selectMode
                   ? "Tap to select / deselect"
                   : "Tap to edit • Double-tap to toggle • Hold for Clone / Del"}
@@ -2141,16 +2191,26 @@
                   </span>
                 {/if}
                 <div class="map-src">
-                  <span class="src-code">{formatCardSource(m.source)}</span>
+                  <span class="src-code">
+                    {formatCardSource(displayM.source)}
+                  </span>
                   <span class="src-arrow">→</span>
                 </div>
                 <div class="map-dests">
-                  {#each m.targets as t, ti (ti)}
+                  {#each displayM.targets as t, ti (ti)}
                     <span class="dest-code truncate">
                       {formatCardTarget(t)}
                     </span>
                   {/each}
                 </div>
+                {#if isEditing}
+                  <div class="row-edit-meta" aria-hidden="true">
+                    {#if isEditingDirty}
+                      <span class="row-draft-badge">DRAFT</span>
+                    {/if}
+                    <span class="row-edit-arrow">▸</span>
+                  </div>
+                {/if}
               </div>
             </div>
             {#if isExpanded}
@@ -2179,6 +2239,36 @@
             {/if}
           </article>
         {/each}
+        {#if showDraftRow && draft}
+          <article class="map-item draft-row" data-draft-row="true">
+            <div class="map-row-shell">
+              <div class="led-bypass-btn draft-led" aria-hidden="true">
+                <span class="led-bar"></span>
+              </div>
+              <div
+                class="map-row draft-card-row"
+                role="status"
+                aria-label="New mapping draft"
+              >
+                <div class="map-src">
+                  <span class="src-code">{formatCardSource(draft.source)}</span>
+                  <span class="src-arrow">→</span>
+                </div>
+                <div class="map-dests">
+                  {#each draft.targets as t, ti (ti)}
+                    <span class="dest-code truncate">
+                      {formatCardTarget(t)}
+                    </span>
+                  {/each}
+                </div>
+                <div class="row-edit-meta" aria-hidden="true">
+                  <span class="row-draft-badge">DRAFT</span>
+                  <span class="row-edit-arrow">▸</span>
+                </div>
+              </div>
+            </div>
+          </article>
+        {/if}
       {/if}
     </div>
   </section>
@@ -3874,13 +3964,66 @@
     border-color: var(--section-accent);
   }
 
+  .map-item.editing {
+    background: color-mix(
+      in srgb,
+      var(--section-accent) 26%,
+      var(--surface-card)
+    );
+    border-color: var(--section-accent);
+    box-shadow:
+      inset -3px 0 0 var(--section-accent),
+      0 0 0 1px color-mix(in srgb, var(--section-accent) 38%, transparent);
+  }
+
+  .map-item.editing.dirty {
+    background: color-mix(
+      in srgb,
+      var(--accent-amber) 14%,
+      var(--surface-card)
+    );
+    border-color: var(--accent-amber);
+    box-shadow:
+      inset -3px 0 0 var(--accent-amber),
+      0 0 0 1px color-mix(in srgb, var(--accent-amber) 30%, transparent);
+  }
+
+  .map-item.draft-row {
+    background: color-mix(
+      in srgb,
+      var(--accent-amber) 12%,
+      var(--surface-card)
+    );
+    border: 1px dashed var(--accent-amber);
+    box-shadow: inset -3px 0 0 var(--accent-amber);
+  }
+
   .map-item.hot {
     border-color: var(--accent-cyan);
     box-shadow: 0 0 12px rgba(146, 225, 230, 0.22);
   }
 
+  .map-item.editing.hot {
+    border-color: var(--accent-cyan);
+    box-shadow:
+      inset -3px 0 0 var(--section-accent),
+      0 0 12px rgba(146, 225, 230, 0.25);
+  }
+
+  .map-item.editing.dirty.hot {
+    border-color: var(--accent-cyan);
+    box-shadow:
+      inset -3px 0 0 var(--accent-amber),
+      0 0 12px rgba(146, 225, 230, 0.25);
+  }
+
   .map-item.expanded {
     border-color: var(--section-accent);
+  }
+
+  .map-item.editing .dest-code,
+  .map-item.draft-row .dest-code {
+    color: var(--fg-0);
   }
 
   .map-row-shell {
@@ -3923,6 +4066,16 @@
     box-shadow: 0 0 6px var(--section-border);
   }
 
+  .led-bypass-btn.draft-led {
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .led-bypass-btn.draft-led .led-bar {
+    background: var(--accent-amber);
+    box-shadow: 0 0 6px rgba(251, 230, 1, 0.45);
+  }
+
   .map-row {
     position: relative;
     flex: 1;
@@ -3936,6 +4089,44 @@
     user-select: none;
     touch-action: pan-y;
     transition: opacity 0.14s ease;
+  }
+
+  .map-row.draft-card-row {
+    cursor: default;
+  }
+
+  .row-edit-meta {
+    position: relative;
+    z-index: 1;
+    margin-left: auto;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    align-self: center;
+  }
+
+  .row-draft-badge {
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-amber);
+    color: #000000;
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    line-height: 1.3;
+  }
+
+  .row-edit-arrow {
+    font-size: 13px;
+    font-weight: 900;
+    line-height: 1;
+    color: var(--section-accent);
+  }
+
+  .map-item.editing.dirty .row-edit-arrow,
+  .map-item.draft-row .row-edit-arrow {
+    color: var(--accent-amber);
   }
 
   .map-row.disabled {
