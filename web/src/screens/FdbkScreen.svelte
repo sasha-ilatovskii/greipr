@@ -6,6 +6,7 @@
   import OptionStepper from "@/components/OptionStepper.svelte";
   import HoldButton from "@/components/HoldButton.svelte";
   import OrthoKeyboard from "@/components/OrthoKeyboard.svelte";
+  import ScrollArea from "@/components/ScrollArea.svelte";
   import {
     fullParamLabel,
     fullSectionLabel,
@@ -63,6 +64,11 @@
       ? window.matchMedia("(orientation: landscape)").matches
       : false,
   );
+  let isWideDesktop = $state(
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 1024px)").matches
+      : false,
+  );
   const isSplitView = $derived(isLandscape || !isNarrowViewport);
   let listBodyEl = $state<HTMLDivElement | null>(null);
   let draft = $state<FeedbackRule | null>(null);
@@ -79,20 +85,39 @@
   let openPanel = $state<FdbkAccordionPanel>(null);
   let detailBodyEl = $state<HTMLDivElement | null>(null);
 
+  const midiOpen = $derived(
+    isWideDesktop
+      ? openPanel === "midi" || openPanel === "shaping"
+      : openPanel === "midi",
+  );
+  const shapingOpen = $derived(
+    isWideDesktop
+      ? openPanel === "midi" || openPanel === "shaping"
+      : openPanel === "shaping",
+  );
+
   function togglePanel(panel: Exclude<FdbkAccordionPanel, null>) {
+    if (isWideDesktop && (panel === "midi" || panel === "shaping")) {
+      openPanel =
+        openPanel === "midi" || openPanel === "shaping" ? null : "midi";
+      return;
+    }
     openPanel = openPanel === panel ? null : panel;
   }
 
   onMount(() => {
     const mqNarrow = window.matchMedia("(max-width: 859px)");
     const mqLand = window.matchMedia("(orientation: landscape)");
+    const mqWide = window.matchMedia("(min-width: 1024px)");
     const sync = () => {
       isNarrowViewport = mqNarrow.matches;
       isLandscape = mqLand.matches;
+      isWideDesktop = mqWide.matches;
     };
     sync();
     mqNarrow.addEventListener("change", sync);
     mqLand.addEventListener("change", sync);
+    mqWide.addEventListener("change", sync);
     greipr.draftLeaveGuard = () =>
       draftDirty
         ? {
@@ -108,6 +133,7 @@
     return () => {
       mqNarrow.removeEventListener("change", sync);
       mqLand.removeEventListener("change", sync);
+      mqWide.removeEventListener("change", sync);
     };
   });
 
@@ -691,7 +717,7 @@
       label: formatDestFull(d),
     }));
     greipr.openSelect({
-      title: "LED DESTINATIONS",
+      title: "LED TARGETS",
       value: String(selectedDestIdx),
       options,
       onSelect: (val) => {
@@ -1284,8 +1310,9 @@
                 </button>
               </div>
 
-              <div class="picker-values">
-                {#if filterCat === "port"}
+              <ScrollArea class="picker-values-scroll">
+                <div class="picker-values">
+                  {#if filterCat === "port"}
                   {#each availablePortFilters as pnum}
                     <button
                       type="button"
@@ -1345,7 +1372,8 @@
                     {/each}
                   {/if}
                 {/if}
-              </div>
+                </div>
+              </ScrollArea>
             {/if}
           </div>
 
@@ -1413,8 +1441,9 @@
       {/if}
     </header>
 
-    <div class="list-body scroll-y" bind:this={listBodyEl}>
-      {#if filteredRules.length === 0 && !showDraftRow}
+    <ScrollArea bind:viewport={listBodyEl}>
+      <div class="list-body">
+        {#if filteredRules.length === 0 && !showDraftRow}
         <div class="empty-list">
           {rules.length === 0
             ? "No feedback rules yet.\nTap + NEW or mirror from CNTR."
@@ -1575,7 +1604,8 @@
           </article>
         {/if}
       {/if}
-    </div>
+      </div>
+    </ScrollArea>
   </section>
 
   <!-- RIGHT INSPECTOR: Unified 2-row Flush Subnav -->
@@ -1642,7 +1672,7 @@
                     *
                   </span>{/if}
               </span>
-              <span class="rename-glyph" aria-hidden="true">✎</span>
+              <span class="rename-glyph" aria-hidden="true">RENAME</span>
             </button>
           </div>
           <div class="subnav-actions">
@@ -1659,8 +1689,9 @@
       </header>
 
       {#key draftKey}
-        <div class="detail-body scroll-y" bind:this={detailBodyEl}>
-          <div class="inspector-grid">
+        <ScrollArea bind:viewport={detailBodyEl}>
+          <div class="detail-body">
+            <div class="inspector-grid">
             <!-- SURFACE 1: SOURCE (DT2 / SYS PARAMETER) -->
             <section class="surface-block surface-src">
               <div class="surface-stack">
@@ -1672,31 +1703,35 @@
                   <button
                     type="button"
                     class="collapse-head"
+                    class:desktop-static={isWideDesktop}
+                    tabindex={isWideDesktop ? -1 : 0}
                     aria-expanded={openPanel === "source"}
-                    onclick={() => togglePanel("source")}
+                    onclick={() => !isWideDesktop && togglePanel("source")}
                   >
                     <span class="collapse-title">PARAM</span>
                     <span class="collapse-right">
                       <span class="collapse-summary tabular truncate">
                         {formatSourceSummary(draft)}
                       </span>
-                      <svg
-                        class="collapse-chevron"
-                        class:open={openPanel === "source"}
-                        viewBox="0 0 12 8"
-                        width="12"
-                        height="8"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M1.5 1.5L6 6L10.5 1.5"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="square"
-                          stroke-linejoin="miter"
-                        />
-                      </svg>
+                      {#if !isWideDesktop}
+                        <svg
+                          class="collapse-chevron"
+                          class:open={openPanel === "source"}
+                          viewBox="0 0 12 8"
+                          width="12"
+                          height="8"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M1.5 1.5L6 6L10.5 1.5"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="square"
+                            stroke-linejoin="miter"
+                          />
+                        </svg>
+                      {/if}
                     </span>
                   </button>
 
@@ -1743,14 +1778,16 @@
                           class="now-tile"
                           aria-label="Live parameter value and domain"
                         >
-                          <span class="now-val tabular truncate">
-                            {liveRule ? liveRule.src_formatted : "---"}
-                          </span>
-                          <span class="now-lbl tabular truncate">
-                            {draft.source.track
-                              ? `NOW · ${srcMin}..${srcMax}`
-                              : "DOMAIN"}
-                          </span>
+                          <div class="now-inner">
+                            <span class="now-val tabular truncate">
+                              {liveRule ? liveRule.src_formatted : "---"}
+                            </span>
+                            <span class="now-lbl tabular truncate">
+                              {draft.source.track
+                                ? `NOW · ${srcMin}..${srcMax}`
+                                : "DOMAIN"}
+                            </span>
+                          </div>
                         </div>
 
                         <button
@@ -1776,9 +1813,44 @@
                   {/if}
                 </div>
               </div>
-              <div class="surface-rail" aria-hidden="true">
-                <span class="surface-rail-label">SOURCE</span>
-              </div>
+              {#if isWideDesktop}
+                <button
+                  type="button"
+                  class="surface-rail surface-rail-btn"
+                  class:open={openPanel === "source"}
+                  disabled={!catalog}
+                  aria-expanded={Boolean(catalog) && openPanel === "source"}
+                  aria-label={openPanel === "source"
+                    ? "Collapse Source controls"
+                    : "Expand Source controls"}
+                  onclick={() => togglePanel("source")}
+                >
+                  <span class="surface-rail-label">SOURCE</span>
+                  {#if catalog}
+                    <svg
+                      class="rail-chevron"
+                      class:open={openPanel === "source"}
+                      viewBox="0 0 12 8"
+                      width="12"
+                      height="8"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M1.5 1.5L6 6L10.5 1.5"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="square"
+                        stroke-linejoin="miter"
+                      />
+                    </svg>
+                  {/if}
+                </button>
+              {:else}
+                <div class="surface-rail" aria-hidden="true">
+                  <span class="surface-rail-label">SOURCE</span>
+                </div>
+              {/if}
             </section>
 
             <!-- SURFACE 2: DESTINATION (CONTROLLER LEDs) -->
@@ -1791,7 +1863,7 @@
                     class="dest-nav-btn"
                     disabled={selectedDestIdx <= 0}
                     onclick={() => stepDestTo(selectedDestIdx - 1)}
-                    aria-label="Previous LED destination"
+                    aria-label="Previous LED target"
                   >
                     ◂
                   </button>
@@ -1805,7 +1877,7 @@
                     onpointercancel={onDestPointerEnd}
                     onclick={onDestCenterClick}
                     oncontextmenu={(e) => e.preventDefault()}
-                    title="Tap for LED destinations list • Swipe left/right to switch"
+                    title="Tap for LED targets list • Swipe left/right to switch"
                   >
                     {#key destSlideKey}
                       <span
@@ -1839,7 +1911,7 @@
                     class="dest-nav-btn"
                     disabled={selectedDestIdx >= draft.dests.length - 1}
                     onclick={() => stepDestTo(selectedDestIdx + 1)}
-                    aria-label="Next LED destination"
+                    aria-label="Next LED target"
                   >
                     ▸
                   </button>
@@ -1849,8 +1921,8 @@
                       type="button"
                       class="dest-strip-act act-del"
                       onclick={() => removeDest(selectedDestIdx)}
-                      title="Remove current LED destination"
-                      aria-label="Remove current LED destination"
+                      title="Remove current LED target"
+                      aria-label="Remove current LED target"
                     >
                       −
                     </button>
@@ -1860,8 +1932,8 @@
                     type="button"
                     class="dest-strip-act act-add"
                     onclick={addDest}
-                    title="Add LED destination"
-                    aria-label="Add LED destination"
+                    title="Add LED target"
+                    aria-label="Add LED target"
                   >
                     +
                   </button>
@@ -1869,44 +1941,49 @@
 
                 {#if activeDest}
                   {#key `${draft.id}-${selectedDestIdx}`}
+                    <div class="collapse-pair">
                     <!-- COLLAPSE 1: MIDI OUT QUAD (PORT | TYPE / CHANNEL | NOTE/CC # + LEARN LED) -->
                     <div
                       class="collapse-group"
                       data-panel="midi"
-                      class:open={openPanel === "midi"}
+                      class:open={midiOpen}
                     >
                       <button
                         type="button"
                         class="collapse-head"
-                        aria-expanded={openPanel === "midi"}
-                        onclick={() => togglePanel("midi")}
+                        class:desktop-static={isWideDesktop}
+                        tabindex={isWideDesktop ? -1 : 0}
+                        aria-expanded={midiOpen}
+                        onclick={() => !isWideDesktop && togglePanel("midi")}
                       >
                         <span class="collapse-title">MIDI OUT</span>
                         <span class="collapse-right">
                           <span class="collapse-summary tabular truncate">
                             {formatMidiOutSummary(activeDest)}
                           </span>
-                          <svg
-                            class="collapse-chevron"
-                            class:open={openPanel === "midi"}
-                            viewBox="0 0 12 8"
-                            width="12"
-                            height="8"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M1.5 1.5L6 6L10.5 1.5"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="square"
-                              stroke-linejoin="miter"
-                            />
-                          </svg>
+                          {#if !isWideDesktop}
+                            <svg
+                              class="collapse-chevron"
+                              class:open={midiOpen}
+                              viewBox="0 0 12 8"
+                              width="12"
+                              height="8"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M1.5 1.5L6 6L10.5 1.5"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="square"
+                                stroke-linejoin="miter"
+                              />
+                            </svg>
+                          {/if}
                         </span>
                       </button>
 
-                      {#if openPanel === "midi"}
+                      {#if midiOpen}
                         <div
                           class="collapse-body"
                           transition:slide={{ duration: 140 }}
@@ -1996,40 +2073,44 @@
                     <div
                       class="collapse-group"
                       data-panel="shaping"
-                      class:open={openPanel === "shaping"}
+                      class:open={shapingOpen}
                     >
                       <button
                         type="button"
                         class="collapse-head"
-                        aria-expanded={openPanel === "shaping"}
-                        onclick={() => togglePanel("shaping")}
+                        class:desktop-static={isWideDesktop}
+                        tabindex={isWideDesktop ? -1 : 0}
+                        aria-expanded={shapingOpen}
+                        onclick={() => !isWideDesktop && togglePanel("shaping")}
                       >
                         <span class="collapse-title">SHAPING</span>
                         <span class="collapse-right">
                           <span class="collapse-summary tabular truncate">
                             {formatShapingSummary(activeDest)}
                           </span>
-                          <svg
-                            class="collapse-chevron"
-                            class:open={openPanel === "shaping"}
-                            viewBox="0 0 12 8"
-                            width="12"
-                            height="8"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M1.5 1.5L6 6L10.5 1.5"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="square"
-                              stroke-linejoin="miter"
-                            />
-                          </svg>
+                          {#if !isWideDesktop}
+                            <svg
+                              class="collapse-chevron"
+                              class:open={shapingOpen}
+                              viewBox="0 0 12 8"
+                              width="12"
+                              height="8"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M1.5 1.5L6 6L10.5 1.5"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="square"
+                                stroke-linejoin="miter"
+                              />
+                            </svg>
+                          {/if}
                         </span>
                       </button>
 
-                      {#if openPanel === "shaping"}
+                      {#if shapingOpen}
                         {@const srcParamDef =
                           srcSpec && "cc" in srcSpec && srcSpec.machines
                             ? srcSpec
@@ -2198,6 +2279,7 @@
                         </div>
                       {/if}
                     </div>
+                    </div>
                   {/key}
                 {/if}
 
@@ -2218,12 +2300,48 @@
                   <span class="test-led-sub">PULSE</span>
                 </button>
               </div>
-              <div class="surface-rail" aria-hidden="true">
-                <span class="surface-rail-label">DEST</span>
-              </div>
+              {#if isWideDesktop}
+                <button
+                  type="button"
+                  class="surface-rail surface-rail-btn"
+                  class:open={midiOpen}
+                  disabled={!activeDest}
+                  aria-expanded={Boolean(activeDest) && midiOpen}
+                  aria-label={midiOpen
+                    ? "Collapse Target controls"
+                    : "Expand Target controls"}
+                  onclick={() => togglePanel("midi")}
+                >
+                  <span class="surface-rail-label">TARGET</span>
+                  {#if activeDest}
+                    <svg
+                      class="rail-chevron"
+                      class:open={midiOpen}
+                      viewBox="0 0 12 8"
+                      width="12"
+                      height="8"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M1.5 1.5L6 6L10.5 1.5"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="square"
+                        stroke-linejoin="miter"
+                      />
+                    </svg>
+                  {/if}
+                </button>
+              {:else}
+                <div class="surface-rail" aria-hidden="true">
+                  <span class="surface-rail-label">TARGET</span>
+                </div>
+              {/if}
             </section>
           </div>
-        </div>
+          </div>
+        </ScrollArea>
       {/key}
     {/if}
   </section>
@@ -2237,7 +2355,7 @@
     overflow: hidden;
   }
 
-  @media (max-width: 440px), (orientation: landscape) and (max-width: 900px) {
+  @media (max-width: 440px), (orientation: landscape) and (max-width: 1240px) {
     .fdbk-shell {
       --subnav-btn-w: 66px;
     }
@@ -2331,6 +2449,18 @@
     }
   }
 
+  @media (min-width: 1024px) {
+    .list-pane {
+      flex: 0 0 auto;
+      width: clamp(396px, 36%, 460px);
+    }
+
+    .detail-pane {
+      flex: 1 1 auto;
+      width: auto;
+    }
+  }
+
   /* Unified Flush Level-2 Subnav (amber theme steps, equal 44px rows, fixed action widths) */
   .subnav {
     --subnav-row-h: 44px;
@@ -2417,7 +2547,7 @@
     padding: 1px 5px;
     background: var(--section-accent);
     color: var(--section-on-accent);
-    font-size: 9.5px;
+    font-size: 11px;
     font-weight: 900;
     letter-spacing: 0.06em;
     line-height: 1.2;
@@ -2572,10 +2702,24 @@
     background: rgba(255, 255, 255, 0.05);
   }
 
+  .name-trigger:hover .rename-glyph {
+    color: var(--fg-0);
+    background: rgba(255, 255, 255, 0.1);
+  }
+
   .rename-glyph {
-    font-size: 11px;
+    margin-left: auto;
+    padding: 2px 6px;
+    background: rgba(255, 255, 255, 0.05);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
+    line-height: 1.2;
     flex-shrink: 0;
+    transition:
+      color 0.12s ease,
+      background 0.12s ease;
   }
 
   .dirty-star {
@@ -2705,7 +2849,12 @@
     align-items: stretch;
     gap: 0;
     overflow-x: auto;
+    scrollbar-width: none;
     background: #161616;
+  }
+
+  .picker-cats::-webkit-scrollbar {
+    display: none;
   }
 
   .cat-tab {
@@ -2742,6 +2891,12 @@
     flex-shrink: 0;
   }
 
+  :global(.picker-values-scroll) {
+    flex: 0 1 auto !important;
+    max-height: 110px;
+    background: #0e0e0e;
+  }
+
   .picker-values {
     display: flex;
     flex-wrap: wrap;
@@ -2749,8 +2904,6 @@
     gap: 4px 8px;
     padding: 6px 10px;
     background: #0e0e0e;
-    max-height: 110px;
-    overflow-y: auto;
   }
 
   .val-chip {
@@ -2778,9 +2931,9 @@
   .hud-legend {
     flex-shrink: 0;
     padding: 0 2px 2px;
-    font-size: 8.5px;
+    font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     color: color-mix(in srgb, var(--fg-2) 68%, var(--stage-bg));
     white-space: nowrap;
     overflow: hidden;
@@ -2788,8 +2941,7 @@
   }
 
   .list-body {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
     padding: 8px;
     display: flex;
     flex-direction: column;
@@ -2942,7 +3094,7 @@
     border-radius: var(--radius-xs);
     background: var(--accent-amber);
     color: #000000;
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 900;
     letter-spacing: 0.08em;
     line-height: 1.3;
@@ -3077,8 +3229,7 @@
   }
 
   .detail-body {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
     padding: 8px 0 env(safe-area-inset-bottom, 0px);
     display: flex;
     flex-direction: column;
@@ -3090,13 +3241,6 @@
     display: grid;
     grid-template-columns: 1fr;
     gap: 8px;
-  }
-
-  @media (min-width: 1200px) {
-    .inspector-grid {
-      grid-template-columns: minmax(320px, 1fr) minmax(420px, 1.35fr);
-      align-items: stretch;
-    }
   }
 
   .surface-block {
@@ -3113,21 +3257,39 @@
     border-top: 1px solid var(--section-accent);
   }
 
-  @media (min-width: 1200px) {
-    .surface-dest {
-      border-left: none;
-    }
-  }
-
   .surface-rail {
     width: var(--subnav-btn-w);
     flex-shrink: 0;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 8px;
     user-select: none;
     -webkit-user-select: none;
     border-left: 1px solid var(--bg-0);
+  }
+
+  .surface-rail-btn {
+    border: none;
+    border-left: 1px solid var(--bg-0);
+    border-radius: 0;
+    padding: 8px 0;
+    cursor: pointer;
+    transition:
+      background 0.12s ease,
+      color 0.12s ease,
+      filter 0.12s ease;
+  }
+
+  .surface-rail-btn:active:not(:disabled) {
+    transform: none;
+    filter: brightness(1.2);
+  }
+
+  .surface-rail-btn:disabled {
+    background-image: none !important;
+    opacity: 0.45;
   }
 
   .surface-src .surface-rail {
@@ -3136,10 +3298,24 @@
     min-height: 96px;
   }
 
+  .surface-src .surface-rail-btn:hover:not(:disabled),
+  .surface-src .surface-rail-btn.open {
+    background: #191919;
+    border-color: var(--bg-0);
+    color: var(--fg-0);
+  }
+
   .surface-dest .surface-rail {
     background: var(--section-bg);
     color: var(--section-accent);
     min-height: 136px;
+  }
+
+  .surface-dest .surface-rail-btn:hover:not(:disabled),
+  .surface-dest .surface-rail-btn.open {
+    background: color-mix(in srgb, var(--section-accent) 20%, var(--section-bg));
+    border-color: var(--bg-0);
+    color: #ffffff;
   }
 
   .surface-rail-label {
@@ -3150,7 +3326,21 @@
     text-transform: uppercase;
     white-space: nowrap;
     line-height: 1;
-    padding: 10px 0;
+    padding: 4px 0;
+  }
+
+  .rail-chevron {
+    color: var(--section-accent);
+    flex-shrink: 0;
+    transition: transform 0.16s ease;
+  }
+
+  .surface-dest .rail-chevron {
+    color: currentColor;
+  }
+
+  .rail-chevron.open {
+    transform: rotate(180deg);
   }
 
   .surface-stack {
@@ -3165,8 +3355,33 @@
     border-top: 1px solid var(--bg-0);
   }
 
+  .collapse-pair {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .collapse-pair > .collapse-group + .collapse-group {
+    border-top: 1px solid var(--bg-0);
+  }
+
+  @media (min-width: 1024px) {
+    .collapse-pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: stretch;
+    }
+
+    .collapse-pair > .collapse-group + .collapse-group {
+      border-top: none;
+      border-left: 1px solid var(--bg-0);
+    }
+  }
+
   .collapse-group {
     width: 100%;
+    min-width: 0;
     background: var(--surface-panel);
     display: flex;
     flex-direction: column;
@@ -3188,8 +3403,17 @@
     transition: background 0.12s ease;
   }
 
-  .collapse-head:hover {
+  .collapse-head:hover:not(.desktop-static) {
     background: var(--surface-control);
+    border-color: transparent;
+  }
+
+  .collapse-head.desktop-static {
+    cursor: default;
+  }
+
+  .collapse-head.desktop-static:hover {
+    background: var(--surface-card);
     border-color: transparent;
   }
 
@@ -3243,6 +3467,7 @@
     max-width: 520px;
     margin: 0 auto;
     aspect-ratio: 1 / 1;
+    container-type: inline-size;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -3261,13 +3486,22 @@
     container-type: inline-size;
     background: var(--surface-control);
     display: flex;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    min-width: 0;
+  }
+
+  .now-inner {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 0 8cqi;
+    padding: 0 clamp(6px, 8cqi, 24px);
     gap: 4px;
-    user-select: none;
-    -webkit-user-select: none;
   }
 
   .now-val {
@@ -3295,8 +3529,8 @@
     top: 50%;
     transform: translate(-50%, -50%);
     z-index: 4;
-    width: clamp(62px, 17vw, 80px);
-    height: clamp(62px, 17vw, 80px);
+    width: clamp(54px, 18cqi, 80px);
+    height: clamp(54px, 18cqi, 80px);
     min-height: 0;
     padding: 0;
     border: none;
@@ -3466,9 +3700,9 @@
   }
 
   .dest-center-count {
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     color: var(--section-accent);
     line-height: 1;
     flex-shrink: 0;
@@ -3476,9 +3710,9 @@
 
   .dest-center-sub {
     max-width: 100%;
-    font-size: 8.5px;
+    font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
     line-height: 1.1;
   }
@@ -3626,9 +3860,9 @@
   }
 
   .test-led-sub {
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 700;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     opacity: 0.72;
   }
 
@@ -3643,6 +3877,7 @@
     justify-content: center;
     white-space: pre-wrap;
     gap: 12px;
+    flex: 1 0 auto;
     height: 100%;
   }
 

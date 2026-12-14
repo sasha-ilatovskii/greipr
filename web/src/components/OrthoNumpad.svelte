@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { greipr } from "@/state/greiprStore.svelte";
+  import ScrollArea from "@/components/ScrollArea.svelte";
   import type { Dt2ParamDef } from "@/types/greipr";
 
   interface Props {
@@ -498,8 +499,9 @@
         {/each}
       </div>
 
-      <div class="guided-content scroll-y">
-        {#if activeMachine}
+      <ScrollArea>
+        <div class="guided-content">
+          {#if activeMachine}
           {#if activeMachine.na}
             <div class="guided-na">NOT USED ON {activeMachine.machine_label.toUpperCase()}</div>
           {:else if activeMachine.values && activeMachine.values.length > 0}
@@ -542,7 +544,8 @@
             </div>
           {/if}
         {/if}
-      </div>
+        </div>
+      </ScrollArea>
 
       <div class="guided-actions">
         <button type="button" class="nkey nkey-cancel" onclick={onCancel}>
@@ -833,8 +836,7 @@
   }
 
   .guided-content {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
     padding: 8px;
   }
 
@@ -888,7 +890,7 @@
   }
 
   .go-raw {
-    font-size: 10px;
+    font-size: 11px;
     opacity: 0.65;
     flex-shrink: 0;
   }
@@ -942,7 +944,7 @@
   }
 
   .gp-pct {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 800;
     letter-spacing: 0.06em;
     opacity: 0.72;

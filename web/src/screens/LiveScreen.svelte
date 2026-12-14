@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
+  import { fly } from "svelte/transition";
+  import { cubicIn, cubicOut } from "svelte/easing";
   import { greipr } from "@/state/greiprStore.svelte";
   import LiveVisualsCanvas from "@/components/LiveVisualsCanvas.svelte";
   import MarqueeText from "@/components/MarqueeText.svelte";
+  import ScrollArea from "@/components/ScrollArea.svelte";
   import { selectShaderMode } from "@/visuals/liveShaders";
   import {
     fullParamLabel,
@@ -12,7 +15,7 @@
   } from "@/utils/paramCodes";
   import type {
     MruEntry,
-    SnapshotParamEntry,
+    SnapshotSlotEntry,
     SnapshotSlotInfo,
   } from "@/types/greipr";
 
@@ -20,34 +23,54 @@
   const HOLD_VISUAL_DELAY_MS = 160;
   const DRAG_THRESHOLD_PX = 10;
   const DOUBLE_TAP_MS = 320;
+  const SNAP_RECALL_HUD_MS = 1800;
 
   const snap = $derived(greipr.snapshot);
   const snapshots = $derived(snap?.snapshots ?? []);
-  const snapParams = $derived(snap?.snap_params ?? []);
   const activeSlot = $derived(snap?.active_snap_slot ?? 1);
   const armed = $derived(snap?.config.armed ?? true);
-  const liveMru = $derived((snap?.mru ?? []).slice(0, 4));
+  const snapRecall = $derived(snap?.last_snap_recall ?? null);
+  const triggeredMru = $derived(
+    (snap?.mru ?? []).filter((item) => item.last_hit_ms > 0).slice(0, 4),
+  );
+  const liveMru = $derived(
+    snapRecall !== null ? triggeredMru : (snap?.mru ?? []).slice(0, 4),
+  );
   const topMru = $derived(liveMru[0] ?? null);
 
-  let snapScopeOpen = $state(false);
+  // Per-slot inspector subview (1..4, or null for main LIVE stage)
+  let inspectSlot = $state<number | null>(null);
+  const inspectedSlotInfo = $derived(
+    inspectSlot !== null
+      ? (snapshots.find((s) => s.slot === inspectSlot) ?? null)
+      : null,
+  );
 
   // Live stage height measurement for proportional pull-down morph travel (~50% of stage)
   let stageEl = $state<HTMLDivElement | null>(null);
-  let maxTravel = $state(220);
+  let maxTravel = $state(200);
 
   // Pull-down morph fader state (exclusive: only one slot can stay pulled at a time)
   let morphedSlot = $state<number | null>(null);
   let morphedPos = $state(0);
   let draggingSlot = $state<number | null>(null);
 
-  // Hold-to-save progress state (850ms on S1..S4)
+  // Top management button: Hold-to-save progress state (850ms on S1..S4)
   let holdingSlot = $state<number | null>(null);
   let holdProgress = $state(0);
   let holdRafId = 0;
   let holdStartAt = 0;
   let holdFired = false;
+  let mgmtPointerId = -1;
+  let mgmtPointerSlot: number | null = null;
+  let mgmtStartX = 0;
+  let mgmtStartY = 0;
+  let mgmtMoved = false;
+  let lastMgmtTapSlot = -1;
+  let lastMgmtTapAt = 0;
+  let pendingMgmtTapTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Active pointer tracking
+  // Bottom performance button: Active pointer tracking (Double-tap: Load | Drag Down: Morph)
   let activePointerId = -1;
   let pointerSlot: number | null = null;
   let pointerStartX = 0;
@@ -62,11 +85,6 @@
   let lastTapAt = 0;
   let pendingSnapTapTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Double-tap tracking for Snapshot Scope list + single-tap hint timer
-  let lastScopeTapKey = "";
-  let lastScopeTapAt = 0;
-  let pendingScopeTapTimer: ReturnType<typeof setTimeout> | null = null;
-
   function clearSnapTapTimer() {
     if (pendingSnapTapTimer !== null) {
       clearTimeout(pendingSnapTapTimer);
@@ -74,10 +92,10 @@
     }
   }
 
-  function clearScopeTapTimer() {
-    if (pendingScopeTapTimer !== null) {
-      clearTimeout(pendingScopeTapTimer);
-      pendingScopeTapTimer = null;
+  function clearMgmtTapTimer() {
+    if (pendingMgmtTapTimer !== null) {
+      clearTimeout(pendingMgmtTapTimer);
+      pendingMgmtTapTimer = null;
     }
   }
 
@@ -85,7 +103,7 @@
     if (!stageEl) return;
     const h = stageEl.getBoundingClientRect().height;
     if (h > 0) {
-      maxTravel = Math.max(150, Math.min(340, Math.round((h - 48) * 0.52)));
+      maxTravel = Math.max(130, Math.min(320, Math.round((h - 84) * 0.52)));
     }
   }
 
@@ -106,10 +124,35 @@
     return () => ro.disconnect();
   });
 
+  let snapRecallVisible = $state(false);
+  let lastSeenRecallSeq = greipr.snapshot?.last_snap_recall?.seq ?? 0;
+  let snapRecallTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearSnapRecallTimer() {
+    if (snapRecallTimer !== null) {
+      clearTimeout(snapRecallTimer);
+      snapRecallTimer = null;
+    }
+  }
+
+  $effect(() => {
+    const seq = snapRecall?.seq ?? 0;
+    if (seq > lastSeenRecallSeq) {
+      lastSeenRecallSeq = seq;
+      snapRecallVisible = true;
+      clearSnapRecallTimer();
+      snapRecallTimer = setTimeout(() => {
+        snapRecallTimer = null;
+        snapRecallVisible = false;
+      }, SNAP_RECALL_HUD_MS);
+    }
+  });
+
   onDestroy(() => {
     cancelHold();
     clearSnapTapTimer();
-    clearScopeTapTimer();
+    clearMgmtTapTimer();
+    clearSnapRecallTimer();
   });
 
   function cancelHold() {
@@ -130,25 +173,13 @@
     }
   }
 
-  function handleScopeTap(key: string) {
-    const now = performance.now();
-    if (lastScopeTapKey === key && now - lastScopeTapAt < 340) {
-      clearScopeTapTimer();
-      lastScopeTapKey = "";
-      lastScopeTapAt = 0;
-      greipr.toggleSnapExcluded(key);
-      return;
-    }
-    lastScopeTapKey = key;
-    lastScopeTapAt = now;
-    clearScopeTapTimer();
-    pendingScopeTapTimer = setTimeout(() => {
-      pendingScopeTapTimer = null;
-      greipr.showToast("2×tap parameter to include / exclude", "info", 1400);
-    }, 340);
-  }
-
   const morphEngaged = $derived(morphedSlot !== null && morphedPos > 0.005);
+  const showSnapRecall = $derived(
+    snapRecallVisible &&
+      snapRecall !== null &&
+      triggeredMru.length === 0 &&
+      !morphEngaged,
+  );
 
   const visualMode = $derived(
     selectShaderMode(topMru, morphEngaged, morphedPos),
@@ -236,20 +267,24 @@
     return { left: c * 100, width: (0.5 - c) * 100 };
   }
 
-  function formatScopeLabel(sp: SnapshotParamEntry): string {
+  function formatEntryLabel(entry: SnapshotSlotEntry): string {
     const trk =
-      sp.track === "fx"
+      entry.track === "fx"
         ? "FX"
-        : sp.track === "current"
+        : entry.track === "current"
           ? "CUR"
-          : sp.track === "auto"
+          : entry.track === "auto"
             ? "AUT"
-            : `T${String(Number(sp.track)).padStart(2, "0")}`;
-    return `${trk} · ${shortSectionCode(sp.section)} · ${shortParamCode(sp.parameter_id)}`;
+            : `T${String(Number(entry.track)).padStart(2, "0")}`;
+    return `${trk} · ${shortSectionCode(entry.section)} · ${shortParamCode(entry.parameter_id)}`;
   }
 
   function isSlotFilled(slotInfo: SnapshotSlotInfo): boolean {
     return Boolean(slotInfo.filled && slotInfo.count > 0);
+  }
+
+  function canPerformSlot(slotInfo: SnapshotSlotInfo): boolean {
+    return Boolean(slotInfo.filled && (slotInfo.active_count ?? slotInfo.count) > 0);
   }
 
   function triggerHoldSave(slotInfo: SnapshotSlotInfo) {
@@ -277,6 +312,19 @@
     }
   }
 
+  function confirmClearInspectedSlot(slot: number) {
+    greipr.askConfirm({
+      title: `CLEAR S${slot}?`,
+      message: `Remove all stored parameter values from snapshot S${slot}?`,
+      confirmLabel: "CLEAR",
+      danger: true,
+      onConfirm: () => {
+        greipr.clearSnapshot(slot);
+        retractMorph(true);
+      },
+    });
+  }
+
   function startHoldLoop(slotInfo: SnapshotSlotInfo) {
     cancelHold();
     holdingSlot = slotInfo.slot;
@@ -285,7 +333,7 @@
     holdFired = false;
 
     const tick = () => {
-      if (holdingSlot !== slotInfo.slot || isDragging) return;
+      if (holdingSlot !== slotInfo.slot || mgmtMoved) return;
       const elapsed = performance.now() - holdStartAt;
       if (elapsed >= HOLD_MS) {
         holdFired = true;
@@ -307,7 +355,87 @@
     holdRafId = requestAnimationFrame(tick);
   }
 
+  // Top Management Button (S1..S4): Hold = Save/Overwrite | Double-tap = Inspect/Edit contents
+  function onMgmtPointerDown(e: PointerEvent, slotInfo: SnapshotSlotInfo) {
+    if (slotInfo.slot <= 0) return;
+    e.preventDefault();
+    clearMgmtTapTimer();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+
+    mgmtPointerId = e.pointerId;
+    mgmtPointerSlot = slotInfo.slot;
+    mgmtStartX = e.clientX;
+    mgmtStartY = e.clientY;
+    mgmtMoved = false;
+    holdFired = false;
+
+    startHoldLoop(slotInfo);
+  }
+
+  function onMgmtPointerMove(e: PointerEvent, slotInfo: SnapshotSlotInfo) {
+    if (
+      e.pointerId !== mgmtPointerId ||
+      mgmtPointerSlot !== slotInfo.slot ||
+      holdFired
+    )
+      return;
+    const dx = e.clientX - mgmtStartX;
+    const dy = e.clientY - mgmtStartY;
+    if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+      mgmtMoved = true;
+      cancelHold();
+    }
+  }
+
+  function finishMgmtPointer(
+    e: PointerEvent,
+    slotInfo: SnapshotSlotInfo,
+    cancelled: boolean,
+  ) {
+    if (e.pointerId !== mgmtPointerId || mgmtPointerSlot !== slotInfo.slot)
+      return;
+    const el = e.currentTarget as HTMLElement;
+    if (el.hasPointerCapture?.(e.pointerId)) {
+      el.releasePointerCapture(e.pointerId);
+    }
+    const wasHoldFired = holdFired;
+    const wasMoved = mgmtMoved;
+    cancelHold();
+    mgmtPointerId = -1;
+    mgmtPointerSlot = null;
+    mgmtMoved = false;
+
+    if (wasHoldFired || wasMoved || cancelled) return;
+
+    const now = performance.now();
+    if (
+      lastMgmtTapSlot === slotInfo.slot &&
+      now - lastMgmtTapAt < DOUBLE_TAP_MS
+    ) {
+      clearMgmtTapTimer();
+      lastMgmtTapSlot = -1;
+      lastMgmtTapAt = 0;
+      greipr.selectSnapSlot(slotInfo.slot);
+      inspectSlot = slotInfo.slot;
+    } else {
+      lastMgmtTapSlot = slotInfo.slot;
+      lastMgmtTapAt = now;
+      clearMgmtTapTimer();
+      pendingMgmtTapTimer = setTimeout(() => {
+        pendingMgmtTapTimer = null;
+        greipr.showToast(
+          `Hold ${slotInfo.label} to save · 2×tap to inspect`,
+          "info",
+          1600,
+        );
+      }, DOUBLE_TAP_MS);
+    }
+  }
+
+  // Bottom Performance Button (LS, S1..S4): Double-tap = Load | Drag Down = Morph
   function onSlotPointerDown(e: PointerEvent, slotInfo: SnapshotSlotInfo) {
+    if (!canPerformSlot(slotInfo)) return;
     e.preventDefault();
     clearSnapTapTimer();
     const el = e.currentTarget as HTMLElement;
@@ -320,56 +448,34 @@
     pointerBasePos = morphedSlot === slotInfo.slot ? morphedPos : 0;
     dragAnchorY = e.clientY - pointerBasePos * maxTravel;
     isDragging = false;
-    holdFired = false;
     safeWarnedThisDrag = false;
-
-    if (slotInfo.slot > 0) {
-      startHoldLoop(slotInfo);
-    }
   }
 
   function onSlotPointerMove(e: PointerEvent, slotInfo: SnapshotSlotInfo) {
-    if (
-      e.pointerId !== activePointerId ||
-      pointerSlot !== slotInfo.slot ||
-      holdFired
-    )
+    if (e.pointerId !== activePointerId || pointerSlot !== slotInfo.slot)
       return;
 
-    const dx = e.clientX - pointerStartX;
     const dy = e.clientY - pointerStartY;
 
     if (!isDragging) {
-      if (!isSlotFilled(slotInfo)) {
-        if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
-          cancelHold();
-        }
-        return;
-      }
-
       const movedEnough = Math.abs(dy) >= DRAG_THRESHOLD_PX;
       const validDirection = pointerBasePos > 0 || dy > 0;
       if (movedEnough && validDirection) {
-        cancelHold();
         isDragging = true;
         draggingSlot = slotInfo.slot;
         lastTapSlot = -1;
 
-        // If another slot was parked lower, immediately retract it and start morphing this slot from 0
         if (morphedSlot !== slotInfo.slot) {
           morphedSlot = slotInfo.slot;
           morphedPos = 0;
           pointerBasePos = 0;
         }
-        // Anchor seamlessly at the threshold crossing so there is zero jump
         dragAnchorY = e.clientY - pointerBasePos * maxTravel;
 
         if (!armed && !safeWarnedThisDrag) {
           safeWarnedThisDrag = true;
           greipr.showToast("SAFE MODE — hold SAFE to arm output", "warn", 1800);
         }
-      } else if (Math.abs(dx) > DRAG_THRESHOLD_PX * 1.5) {
-        cancelHold();
       }
     }
 
@@ -397,155 +503,158 @@
     }
 
     const wasDragging = isDragging;
-    const wasHoldFired = holdFired;
-    cancelHold();
-
     activePointerId = -1;
     pointerSlot = null;
     isDragging = false;
     draggingSlot = null;
 
-    if (wasHoldFired || cancelled) return;
+    if (cancelled) return;
 
     if (wasDragging) {
-      // If pulled all the way back to top, cleanly reset morph
       if (morphedSlot === slotInfo.slot && morphedPos <= 0.015) {
         retractMorph(true);
       }
       return;
     }
 
-    // Short tap: empty slots immediately hint; filled slots wait for double-tap or show hint
-    if (!isSlotFilled(slotInfo)) {
-      clearSnapTapTimer();
-      lastTapSlot = -1;
-      lastTapAt = 0;
-      greipr.showToast(
-        slotInfo.slot === 0
-          ? "LS empty — run SYNC first"
-          : `Hold ${slotInfo.label} to save snapshot`,
-        "info",
-        1600,
-      );
-      return;
-    }
+    if (!canPerformSlot(slotInfo)) return;
 
     const now = performance.now();
     if (lastTapSlot === slotInfo.slot && now - lastTapAt < DOUBLE_TAP_MS) {
       clearSnapTapTimer();
       lastTapSlot = -1;
       lastTapAt = 0;
-      greipr.selectSnapSlot(slotInfo.slot);
+      if (slotInfo.slot > 0) {
+        greipr.selectSnapSlot(slotInfo.slot);
+      }
       greipr.recallSnapshot(slotInfo.slot);
       retractMorph(true);
     } else {
       lastTapSlot = slotInfo.slot;
       lastTapAt = now;
       clearSnapTapTimer();
-      const hintMsg =
-        slotInfo.slot === 0
-          ? "2×tap to load · Drag down to morph"
-          : "2×tap to load · Hold to overwrite · Drag to morph";
       pendingSnapTapTimer = setTimeout(() => {
         pendingSnapTapTimer = null;
-        greipr.showToast(hintMsg, "info", 1600);
+        greipr.showToast("2×tap to load · Drag down to morph", "info", 1500);
       }, DOUBLE_TAP_MS);
     }
   }
 </script>
 
 <div class="live-page">
-  {#if snapScopeOpen}
-    {@const used = snap?.snap_param_count ?? 0}
-    {@const limit = snap?.max_snap_params ?? 24}
+  {#if inspectSlot !== null && inspectedSlotInfo}
+    {@const entries = inspectedSlotInfo.entries ?? []}
+    {@const activeCnt = inspectedSlotInfo.active_count ?? entries.length}
+    {@const totalCnt = entries.length}
     <header class="subnav">
-      <!-- Row 1: Back + SNAPSHOT SCOPE + Budget Counter -->
+      <!-- Row 1: Back + SNAPSHOT Sx + Active/Total + SAVE / CLEAR -->
       <div class="subnav-primary">
         <div class="subnav-left">
           <button
             type="button"
             class="subnav-btn back-always"
-            onclick={() => (snapScopeOpen = false)}
+            onclick={() => (inspectSlot = null)}
             aria-label="Back to Live"
           >
             ←
           </button>
           <span class="subnav-title subnav-title-pad truncate">
-            SNAPSHOT SCOPE
+            SNAPSHOT S{inspectSlot}
           </span>
         </div>
         <div class="subnav-actions">
-          <div
-            class="subnav-meter-cell"
-            class:full={used >= limit}
-            class:over={used > limit}
-          >
-            {used}/{limit}
+          <div class="subnav-meter-cell" title="Active / Stored parameters">
+            {activeCnt}/{totalCnt}
           </div>
+          <button
+            type="button"
+            class="subnav-btn scope-btn"
+            onclick={() => triggerHoldSave(inspectedSlotInfo)}
+            title="Capture or overwrite S{inspectSlot} with current DT2 values"
+          >
+            SAVE
+          </button>
+          <button
+            type="button"
+            class="subnav-btn clear-btn"
+            disabled={totalCnt === 0}
+            onclick={() => confirmClearInspectedSlot(inspectSlot!)}
+            title="Clear all values in S{inspectSlot}"
+          >
+            CLEAR
+          </button>
         </div>
       </div>
 
-      <!-- Row 2: Contextual Hint + Budget Progress Bar -->
+      <!-- Row 2: Contextual Hint -->
       <div class="scope-hint-row">
-        <span class="scope-hint-text truncate">DOUBLE-TAP PARAMETER TO INCLUDE / EXCLUDE</span>
-        <div class="scope-budget-bar">
-          <div
-            class="scope-budget-fill"
-            class:over={used > limit}
-            style:width="{Math.min(100, (used / Math.max(1, limit)) * 100)}%"
-          ></div>
-        </div>
+        <span class="scope-hint-text truncate">
+          TAP PARAMETER TO ENABLE / MUTE IN S{inspectSlot} · × TO REMOVE
+        </span>
       </div>
     </header>
 
-    <section class="scope-wrap scroll-y">
-      <div class="scope-panel">
-        {#if snapParams.length === 0}
+    <ScrollArea>
+      <section class="scope-wrap">
+        <div class="scope-panel">
+        {#if entries.length === 0}
           <div class="scope-empty">
-            No destination parameters yet. Add mappings or watch targets in <strong>
-              CNTR
-            </strong>.
+            <p>
+              <strong>S{inspectSlot}</strong> is empty. Hold the top
+              <strong>S{inspectSlot}</strong> button on LIVE or tap
+              <strong>SAVE</strong> above to capture all active mappings.
+            </p>
           </div>
         {:else}
           <div class="scope-grid">
-            {#each snapParams as sp (sp.key)}
-              <button
-                type="button"
-                class="scope-row"
-                class:excluded={sp.excluded}
-                title="Double-tap to include / exclude from snapshots"
-                onclick={() => handleScopeTap(sp.key)}
-                onkeydown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    greipr.toggleSnapExcluded(sp.key);
-                  }
-                }}
-              >
-                <div class="scope-row-left">
-                  <span class="scope-dot" class:on={!sp.excluded}></span>
-                  <div class="scope-row-info">
-                    <span class="scope-label">{formatScopeLabel(sp)}</span>
-                    <span class="scope-meta">
-                      {fullSectionLabel(sp.section)} · {fullParamLabel(sp.parameter_id)}{#if sp.is_watch}
-                        • WATCH{/if}
+            {#each entries as entry (entry.key)}
+              <div class="scope-row" class:excluded={entry.excluded}>
+                <button
+                  type="button"
+                  class="scope-row-main"
+                  title={entry.excluded
+                    ? `Include ${entry.label} in S${inspectSlot}`
+                    : `Mute ${entry.label} in S${inspectSlot}`}
+                  onclick={() =>
+                    greipr.toggleSnapshotKeyExcluded(inspectSlot!, entry.key)}
+                >
+                  <div class="scope-row-left">
+                    <span class="scope-dot" class:on={!entry.excluded}></span>
+                    <div class="scope-row-info">
+                      <span class="scope-label">{formatEntryLabel(entry)}</span>
+                      <span class="scope-meta">
+                        {fullSectionLabel(entry.section)} · {fullParamLabel(
+                          entry.parameter_id,
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="scope-row-right">
+                    <span class="tabular scope-val">{entry.formatted_val}</span>
+                    <span class="scope-state">
+                      {entry.excluded ? "MUTED" : "ON"}
                     </span>
                   </div>
-                </div>
-                <div class="scope-row-right">
-                  <span class="tabular scope-val">{sp.formatted_val}</span>
-                  <span class="scope-state">
-                    {sp.excluded ? "EXCLUDED" : "INCLUDED"}
-                  </span>
-                </div>
-              </button>
+                </button>
+                <button
+                  type="button"
+                  class="scope-del-btn"
+                  aria-label="Remove {entry.label} from S{inspectSlot}"
+                  title="Remove from S{inspectSlot}"
+                  onclick={() =>
+                    greipr.removeSnapshotKey(inspectSlot!, entry.key)}
+                >
+                  ×
+                </button>
+              </div>
             {/each}
           </div>
         {/if}
-      </div>
-    </section>
+        </div>
+      </section>
+    </ScrollArea>
   {:else}
-    <!-- Row 1: Snapshots Header (SNAPSHOTS + gesture subtitle | CHANGE SCOPE) -->
+    <!-- Row 1: Snapshots Header (SNAPSHOTS + gesture subtitle) -->
     <header class="subnav">
       <div class="subnav-primary" class:is-safe-mode={!armed}>
         <div class="subnav-left">
@@ -555,131 +664,204 @@
                 <span class="safe-txt"> · SAFE</span>
               {/if}
             </span>
-            <span class="subnav-subtitle truncate">
-              2×TAP LOAD · HOLD SAVE · DRAG ▼ MORPH
-            </span>
+            <div class="subnav-hints">
+              <span class="subnav-subtitle truncate">
+                TOP: HOLD SAVE · 2×TAP EDIT
+              </span>
+              <span class="subnav-hint-sep" aria-hidden="true">·</span>
+              <span class="subnav-subtitle truncate">
+                BTM: 2×TAP LOAD · DRAG ▼ MORPH
+              </span>
+            </div>
           </div>
-        </div>
-        <div class="subnav-actions">
-          <button
-            type="button"
-            class="subnav-btn scope-btn"
-            onclick={() => (snapScopeOpen = true)}
-            title="Choose which destination parameters are included in snapshots ({snap?.snap_param_count ??
-              0}/{snap?.max_snap_params ?? 24})"
-          >
-            CHANGE SCOPE
-          </button>
         </div>
       </div>
     </header>
 
-    <!-- Live Performance Stage (Background 3-Color Bayer Shader + Pull-Down Snapshots + Centered 4-Row MRU HUD) -->
+    <!-- Live Performance Stage (Background 3-Color Bayer Shader + 2-Row Snapshots + Centered 4-Row MRU HUD) -->
     <div class="live-stage" bind:this={stageEl}>
       <LiveVisualsCanvas
         mode={visualMode}
         values={visualValues}
         sourceNorm={visualSourceNorm}
-        hitSeq={snap?.last_routed_seq ?? 0}
-        active={!snapScopeOpen}
+        hitSeq={(snap?.last_routed_seq ?? 0) + (snapRecall?.seq ?? 0)}
+        active={inspectSlot === null}
       />
 
-      <!-- 5 Equal Pull-Down Snapshot Faders (LS | S1 | S2 | S3 | S4) -->
+      <!-- 5 Equal Columns (LS | S1 | S2 | S3 | S4): Top Management Row + Bottom Pull-Down Performance Row -->
       <div class="snap-faders-row">
         {#each snapshots as slotInfo, idx (slotInfo.slot)}
           {@const filled = isSlotFilled(slotInfo)}
+          {@const performable = canPerformSlot(slotInfo)}
+          {@const activeCnt = slotInfo.active_count ?? slotInfo.count}
+          {@const totalCnt = slotInfo.count}
           {@const isSelected =
-            slotInfo.slot === activeSlot && morphedSlot === null}
+            performable && slotInfo.slot === activeSlot && morphedSlot === null}
           {@const isPulled =
-            filled && morphedSlot === slotInfo.slot && morphedPos > 0}
-          {@const isDraggingThis = filled && draggingSlot === slotInfo.slot}
+            performable && morphedSlot === slotInfo.slot && morphedPos > 0}
+          {@const isDraggingThis = performable && draggingSlot === slotInfo.slot}
           {@const isHoldingThis = holdingSlot === slotInfo.slot}
           {@const pos =
-            filled && morphedSlot === slotInfo.slot ? morphedPos : 0}
+            performable && morphedSlot === slotInfo.slot ? morphedPos : 0}
           {@const offsetPx = pos * maxTravel}
           {@const pct = Math.round(pos * 100)}
           {@const badgeLeft = idx === snapshots.length - 1}
 
           <div class="snap-col">
-            <!-- Recessed Top Dock Ghost -->
-            <div class="snap-dock slot-dock-{idx}" aria-hidden="true">
-              <span class="dock-ghost-lbl">{slotInfo.label}</span>
-            </div>
-
-            <!-- Vertical Morph Track & Filled Ribbon -->
-            <div
-              class="snap-track"
-              class:is-filled={filled}
-              class:is-active={isPulled || isDraggingThis}
-              style:height="{maxTravel}px"
-              aria-hidden="true"
-            >
-              <div class="snap-rail-line"></div>
+            <!-- Top Row: Management (Hold = Save/Overwrite | Double-tap = Inspect/Edit); LS has static cap -->
+            {#if slotInfo.slot === 0}
               <div
-                class="snap-ribbon"
-                class:no-anim={isDraggingThis}
-                style:height="{offsetPx}px"
-              ></div>
-            </div>
+                class="snap-mgmt-cap"
+                title={filled
+                  ? `Last Sync (${totalCnt} params)`
+                  : "Last Sync empty — tap SYNC"}
+              >
+                <span class="mgmt-cap-lbl">AUTO</span>
+                {#if filled}
+                  <span class="mgmt-count tabular">{totalCnt}</span>
+                {/if}
+              </div>
+            {:else}
+              <button
+                type="button"
+                class="snap-mgmt-btn slot-mgmt-{idx}"
+                class:filled
+                class:holding={isHoldingThis && holdProgress > 0}
+                onpointerdown={(e) => onMgmtPointerDown(e, slotInfo)}
+                onpointermove={(e) => onMgmtPointerMove(e, slotInfo)}
+                onpointerup={(e) => finishMgmtPointer(e, slotInfo, false)}
+                onpointercancel={(e) => finishMgmtPointer(e, slotInfo, true)}
+                onlostpointercapture={(e) =>
+                  finishMgmtPointer(e, slotInfo, true)}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    greipr.selectSnapSlot(slotInfo.slot);
+                    inspectSlot = slotInfo.slot;
+                  }
+                }}
+                oncontextmenu={(e) => e.preventDefault()}
+                title={filled
+                  ? `Hold: overwrite/clear ${slotInfo.label} • 2×tap: inspect (${activeCnt}/${totalCnt})`
+                  : `Hold: save ${slotInfo.label} • 2×tap: inspect`}
+              >
+                {#if isHoldingThis && holdProgress > 0}
+                  <span
+                    class="hold-fill"
+                    style:width="{holdProgress * 100}%"
+                  ></span>
+                {/if}
+                <span class="mgmt-inner">
+                  <span class="mgmt-tag">{filled ? "EDIT" : "SAVE"}</span>
+                  {#if filled}
+                    <span class="mgmt-count tabular">
+                      {activeCnt < totalCnt
+                        ? `${activeCnt}/${totalCnt}`
+                        : totalCnt}
+                    </span>
+                  {/if}
+                </span>
+              </button>
+            {/if}
 
-            <!-- Movable Snapshot Button (Double-tap: Load | Hold: Save/Clear | Drag Down: Morph) -->
-            <button
-              type="button"
-              class="snap-fader-btn slot-step-{idx}"
-              class:filled
-              class:selected={isSelected}
-              class:pulled={isPulled}
-              class:dragging={isDraggingThis}
-              class:holding={isHoldingThis && holdProgress > 0}
-              class:no-anim={isDraggingThis}
-              style:transform="translateY({offsetPx}px)"
-              onpointerdown={(e) => onSlotPointerDown(e, slotInfo)}
-              onpointermove={(e) => onSlotPointerMove(e, slotInfo)}
-              onpointerup={(e) => finishPointer(e, slotInfo, false)}
-              onpointercancel={(e) => finishPointer(e, slotInfo, true)}
-              onlostpointercapture={(e) => finishPointer(e, slotInfo, true)}
-              oncontextmenu={(e) => e.preventDefault()}
-              title={slotInfo.slot === 0
-                ? filled
-                  ? "Double-tap: load Last Sync • Drag down: morph"
-                  : "Last Sync empty — run SYNC first"
-                : filled
-                  ? "Double-tap: load • Hold: overwrite/clear • Drag down: morph"
-                  : "Empty slot — hold to capture snapshot"}
-            >
-              {#if isHoldingThis && holdProgress > 0}
-                <span class="hold-fill" style:width="{holdProgress * 100}%"
-                ></span>
-              {/if}
-              <span class="snap-btn-inner">
-                <span class="slot-lbl">{slotInfo.label}</span>
-                <span class="slot-dot" class:on={filled}></span>
-              </span>
-              {#if filled}
-                <span class="pull-grip" aria-hidden="true">▾</span>
-              {/if}
-            </button>
+            <!-- Bottom Row: Performance Pull-Down Fader (Double-tap: Load | Drag Down: Morph; Disabled when empty) -->
+            <div class="snap-perf-wrap">
+              <!-- Recessed Dock Ghost -->
+              <div class="snap-dock slot-dock-{idx}" aria-hidden="true">
+                {#if isPulled || isDraggingThis}
+                  <span class="dock-ghost-lbl">{slotInfo.label}</span>
+                {/if}
+              </div>
 
-            <!-- Side Morph Percentage Indicator -->
-            {#if isPulled || isDraggingThis}
+              <!-- Vertical Morph Track & Filled Ribbon -->
               <div
-                class="morph-pct-badge tabular"
-                class:side-left={badgeLeft}
-                class:no-anim={isDraggingThis}
-                class:dragging={isDraggingThis}
-                style:transform="translateY({offsetPx}px)"
+                class="snap-track"
+                class:is-filled={performable}
+                class:is-active={isPulled || isDraggingThis}
+                style:height="{maxTravel}px"
                 aria-hidden="true"
               >
-                {pct}%
+                <div class="snap-rail-line"></div>
+                <div
+                  class="snap-ribbon"
+                  class:no-anim={isDraggingThis}
+                  style:height="{offsetPx}px"
+                ></div>
               </div>
-            {/if}
+
+              <button
+                type="button"
+                class="snap-fader-btn slot-step-{idx}"
+                class:filled={performable}
+                class:selected={isSelected}
+                class:pulled={isPulled}
+                class:dragging={isDraggingThis}
+                class:no-anim={isDraggingThis}
+                disabled={!performable}
+                style:transform="translateY({offsetPx}px)"
+                onpointerdown={(e) => onSlotPointerDown(e, slotInfo)}
+                onpointermove={(e) => onSlotPointerMove(e, slotInfo)}
+                onpointerup={(e) => finishPointer(e, slotInfo, false)}
+                onpointercancel={(e) => finishPointer(e, slotInfo, true)}
+                onlostpointercapture={(e) => finishPointer(e, slotInfo, true)}
+                oncontextmenu={(e) => e.preventDefault()}
+                title={slotInfo.slot === 0
+                  ? performable
+                    ? "Double-tap: load Last Sync • Drag down: morph"
+                    : "Last Sync empty — run SYNC first"
+                  : performable
+                    ? `Double-tap: load ${slotInfo.label} • Drag down: morph`
+                    : `${slotInfo.label} empty — hold top button to save`}
+              >
+                <span class="snap-btn-inner">
+                  <span class="slot-lbl">{slotInfo.label}</span>
+                  <span class="slot-dot" class:on={performable}></span>
+                </span>
+                {#if performable}
+                  <span class="pull-grip" aria-hidden="true">▾</span>
+                {/if}
+              </button>
+
+              <!-- Side Morph Percentage Indicator -->
+              {#if isPulled || isDraggingThis}
+                <div
+                  class="morph-pct-badge tabular"
+                  class:side-left={badgeLeft}
+                  class:no-anim={isDraggingThis}
+                  class:dragging={isDraggingThis}
+                  style:transform="translateY({offsetPx}px)"
+                  aria-hidden="true"
+                >
+                  {pct}%
+                </div>
+              {/if}
+            </div>
           </div>
         {/each}
       </div>
 
-      <!-- Centered 4-Row Recent Mappings Telemetry HUD -->
+      <!-- Centered 4-Row Recent Mappings Telemetry HUD (or Snapshot Recall Notice) -->
       <div class="live-canvas">
-        {#if liveMru.length > 0}
+        {#if showSnapRecall && snapRecall}
+          <div class="snap-recall-stage" role="status" aria-live="polite">
+            {#key snapRecall.seq}
+              <div
+                class="snap-recall-hud"
+                in:fly={{ y: 28, duration: 280, opacity: 0, easing: cubicOut }}
+                out:fly={{ y: -28, duration: 260, opacity: 0, easing: cubicIn }}
+              >
+                <span class="snap-recall-kicker">SNAPSHOT LOADED</span>
+                <span class="snap-recall-slot tabular">{snapRecall.label}</span>
+                <span class="snap-recall-meta tabular">
+                  {snapRecall.count}
+                  {snapRecall.count === 1 ? "PARAM" : "PARAMS"}{#if !armed}
+                    {" · SAFE"}
+                  {/if}
+                </span>
+              </div>
+            {/key}
+          </div>
+        {:else if liveMru.length > 0}
           <div class="mru-hud" aria-label="Recent triggered mappings">
             {#each liveMru as item, idx (item.mapping_id)}
               {@const isLatest = idx === 0 && item.last_hit_ms > 0}
@@ -828,18 +1010,56 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 2px;
-    padding: 4px 12px;
+    gap: 3px;
+    padding: 6px 12px;
     min-width: 0;
     flex: 1 1 auto;
   }
 
+  .subnav-hints {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .subnav-hint-sep {
+    display: none;
+  }
+
   .subnav-subtitle {
-    font-size: 8.5px;
+    font-size: 9.5px;
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.05em;
     color: color-mix(in srgb, var(--section-accent) 55%, var(--fg-2));
-    line-height: 1.1;
+    line-height: 1.15;
+  }
+
+  @media (orientation: landscape) {
+    .live-title-stack {
+      gap: 2px;
+      padding: 4px 12px;
+    }
+
+    .subnav-hints {
+      flex-direction: row;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .subnav-hint-sep {
+      display: inline;
+      font-size: 8.5px;
+      color: color-mix(in srgb, var(--section-accent) 45%, var(--fg-2));
+      line-height: 1.1;
+      flex-shrink: 0;
+    }
+
+    .subnav-subtitle {
+      font-size: 8.5px;
+      letter-spacing: 0.05em;
+      line-height: 1.1;
+    }
   }
 
   .safe-txt {
@@ -893,8 +1113,23 @@
     font-weight: 800;
   }
 
+  .subnav-btn.clear-btn {
+    width: auto;
+    padding: 0 12px;
+    background: #35080b;
+    color: #ff8a8f;
+    font-weight: 800;
+  }
+
+  .subnav-btn.clear-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
   .subnav-meter-cell {
-    width: var(--subnav-btn-w);
+    width: auto;
+    min-width: 52px;
+    padding: 0 10px;
     min-height: var(--subnav-row-h);
     background: #172102;
     color: var(--section-accent);
@@ -905,16 +1140,6 @@
     font-weight: 800;
     letter-spacing: 0.04em;
     font-variant-numeric: tabular-nums;
-  }
-
-  .subnav-meter-cell.full {
-    background: #2a2604;
-    color: var(--accent-amber);
-  }
-
-  .subnav-meter-cell.over {
-    background: #35080b;
-    color: #ff8a8f;
   }
 
   /* Live Performance Stage */
@@ -947,6 +1172,51 @@
     display: flex;
     flex-direction: column;
     background: transparent;
+  }
+
+  .snap-recall-stage {
+    position: relative;
+    width: min(100%, 360px);
+    height: 132px;
+  }
+
+  .snap-recall-hud {
+    position: absolute;
+    inset: 0;
+    padding: 16px;
+    border-top: 1px solid rgba(255, 255, 255, 0.28);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    text-align: center;
+    will-change: transform, opacity;
+  }
+
+  .snap-recall-kicker {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.2em;
+    color: rgba(255, 255, 255, 0.78);
+    line-height: 1;
+  }
+
+  .snap-recall-slot {
+    font-size: clamp(36px, 9vw, 60px);
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    color: var(--section-accent);
+    line-height: 1;
+  }
+
+  .snap-recall-meta {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    color: #ffffff;
+    line-height: 1;
   }
 
   .mru-row {
@@ -1078,20 +1348,129 @@
     background: var(--fg-0);
   }
 
-  /* Pull-Down Snapshot Faders Row */
+  /* 2-Row Snapshot Strip (Top Management + Bottom Pull-Down Performance) */
   .snap-faders-row {
     position: relative;
     z-index: 6;
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 0;
-    height: 48px;
+    height: 80px;
     flex-shrink: 0;
   }
 
   .snap-col {
     position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 80px;
+    overflow: visible;
+  }
+
+  /* Top Management Row (32px) */
+  .snap-mgmt-cap,
+  .snap-mgmt-btn {
+    position: relative;
+    width: 100%;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 5px;
+    border: none;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.72);
+    border-right: 1px solid rgba(0, 0, 0, 0.45);
+    border-radius: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .snap-mgmt-cap {
+    background: #0b0f03;
+    color: rgba(192, 254, 4, 0.34);
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    user-select: none;
+  }
+
+  .mgmt-cap-lbl {
+    line-height: 1;
+  }
+
+  .snap-mgmt-btn {
+    color: #9bb74c;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    touch-action: none;
+    cursor: pointer;
+    transition:
+      background 0.12s ease,
+      color 0.12s ease,
+      filter 0.12s ease;
+  }
+
+  .snap-mgmt-btn.slot-mgmt-1 {
+    background: #0e1404;
+  }
+  .snap-mgmt-btn.slot-mgmt-2 {
+    background: #111905;
+  }
+  .snap-mgmt-btn.slot-mgmt-3 {
+    background: #141e06;
+  }
+  .snap-mgmt-btn.slot-mgmt-4 {
+    background: #182307;
+  }
+
+  .snap-mgmt-btn.filled {
+    color: #d7f286;
+  }
+
+  .snap-mgmt-btn:hover {
+    filter: brightness(1.18);
+  }
+
+  .snap-mgmt-btn.holding {
+    background: #2a2604;
+    color: var(--fg-0);
+  }
+
+  .mgmt-inner {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .mgmt-tag {
+    line-height: 1;
+  }
+
+  .mgmt-count {
+    font-size: 11px;
+    font-weight: 800;
+    padding: 1px 4px;
+    background: rgba(192, 254, 4, 0.14);
+    color: var(--section-accent);
+    line-height: 1.1;
+  }
+
+  .snap-mgmt-cap .mgmt-count {
+    background: rgba(192, 254, 4, 0.09);
+    color: rgba(192, 254, 4, 0.65);
+  }
+
+  /* Bottom Performance Wrapper (48px) */
+  .snap-perf-wrap {
+    position: relative;
     height: 48px;
+    flex-shrink: 0;
     overflow: visible;
   }
 
@@ -1174,6 +1553,7 @@
     min-height: 48px;
     padding: 0 6px;
     border: none;
+    border-right: 1px solid rgba(0, 0, 0, 0.45);
     border-radius: 0;
     font-size: 12px;
     font-weight: 800;
@@ -1189,8 +1569,16 @@
       transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
       background 0.12s ease,
       color 0.12s ease,
+      opacity 0.14s ease,
       box-shadow 0.14s ease;
     will-change: transform;
+  }
+
+  .snap-fader-btn:disabled {
+    opacity: 0.34;
+    color: var(--fg-3);
+    cursor: not-allowed;
+    filter: saturate(0.25);
   }
 
   .snap-fader-btn.filled {
@@ -1234,11 +1622,6 @@
     background: var(--section-accent);
     color: #000000;
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65);
-  }
-
-  .snap-fader-btn.holding {
-    background: #2a2604;
-    color: var(--fg-0);
   }
 
   .hold-fill {
@@ -1330,7 +1713,7 @@
     color: var(--fg-0);
   }
 
-  /* Snapshot Scope Subview */
+  /* Snapshot Inspector Subview */
   .scope-hint-row {
     position: relative;
     min-height: var(--subnav-row-h);
@@ -1341,33 +1724,14 @@
   }
 
   .scope-hint-text {
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     color: #c9f25c;
   }
 
-  .scope-budget-bar {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 3px;
-    background: rgba(0, 0, 0, 0.35);
-  }
-
-  .scope-budget-fill {
-    height: 100%;
-    background: var(--section-accent);
-    transition: width 0.15s ease;
-  }
-
-  .scope-budget-fill.over {
-    background: var(--accent-red);
-  }
-
   .scope-wrap {
-    flex: 1;
+    flex: 1 0 auto;
     padding: 12px;
   }
 
@@ -1403,24 +1767,62 @@
   .scope-row {
     width: 100%;
     min-height: 48px;
-    padding: 8px 10px;
     background: var(--bg-1);
     border: 1px solid var(--border-mid);
     border-radius: var(--radius-xs);
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    text-align: left;
+    align-items: stretch;
+    overflow: hidden;
     transition:
       opacity 0.14s ease,
       border-color 0.12s ease;
   }
 
   .scope-row.excluded {
-    opacity: 0.4;
+    opacity: 0.45;
     border-color: var(--border-subtle);
     border-style: dashed;
+  }
+
+  .scope-row-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 8px 10px;
+    background: transparent;
+    border: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .scope-row-main:hover {
+    background: rgba(255, 255, 255, 0.03);
+  }
+
+  .scope-del-btn {
+    width: 38px;
+    flex-shrink: 0;
+    background: rgba(255, 59, 63, 0.08);
+    border: none;
+    border-left: 1px solid var(--border-subtle);
+    color: var(--fg-2);
+    font-size: 16px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition:
+      background 0.12s ease,
+      color 0.12s ease;
+  }
+
+  .scope-del-btn:hover {
+    background: #35080b;
+    color: #ff8a8f;
   }
 
   .scope-row-left {
@@ -1455,7 +1857,7 @@
   }
 
   .scope-meta {
-    font-size: 10px;
+    font-size: 11.5px;
     color: var(--fg-2);
   }
 
@@ -1473,7 +1875,7 @@
   }
 
   .scope-state {
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 800;
     letter-spacing: 0.06em;
     color: var(--accent-cyan);

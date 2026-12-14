@@ -8,6 +8,7 @@
   } from "@/state/greiprStore.svelte";
   import HoldButton from "@/components/HoldButton.svelte";
   import OrthoKeyboard from "@/components/OrthoKeyboard.svelte";
+  import ScrollArea from "@/components/ScrollArea.svelte";
   import type { ValidationReport } from "@/types/greipr";
 
   const snap = $derived(greipr.snapshot);
@@ -532,7 +533,7 @@
               {activeName ?? "UNTITLED"}
             </span>{#if isDirty}<span class="dirty-star">*</span>{/if}
             {#if activeName}<span class="rename-glyph" aria-hidden="true">
-                ✎
+                REN
               </span>{/if}
           </span>
           <span class="active-meta-line tabular">
@@ -675,8 +676,9 @@
     </header>
 
     <!-- Profiles List Body -->
-    <section class="prfl-body scroll-y">
-      {#if importReport}
+    <ScrollArea class="prfl-body-scroll">
+      <section class="prfl-body">
+        {#if importReport}
         <div class="report-banner" class:err={!importReport.report.ok}>
           <div class="report-head">
             <strong class="truncate">
@@ -790,7 +792,7 @@
                           class="row-rename-glyph"
                           aria-hidden="true"
                         >
-                          ✎
+                          REN
                         </span>{/if}
                     </span>
                     <span class="profile-date tabular">
@@ -845,7 +847,8 @@
           {/each}
         </div>
       {/if}
-    </section>
+      </section>
+    </ScrollArea>
 
     {#if dragOver}
       <div class="drop-overlay" aria-hidden="true">
@@ -1029,7 +1032,7 @@
     padding: 1px 5px;
     background: var(--fg-0);
     color: #000000;
-    font-size: 9.5px;
+    font-size: 11px;
     font-weight: 900;
     letter-spacing: 0.06em;
     line-height: 1.2;
@@ -1113,15 +1116,25 @@
   }
 
   .rename-glyph {
-    font-size: 10px;
+    padding: 1px 5px;
+    background: rgba(255, 255, 255, 0.06);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
+    line-height: 1.25;
     flex-shrink: 0;
   }
 
+  .active-name-trigger:hover:not(:disabled) .rename-glyph {
+    color: var(--fg-0);
+    background: rgba(255, 255, 255, 0.12);
+  }
+
   .active-meta-line {
-    font-size: 9.5px;
+    font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     color: var(--fg-2);
   }
 
@@ -1192,9 +1205,12 @@
   }
 
   /* Profiles List Body + Integrated Gesture Legend */
-  .prfl-body {
-    flex: 1;
+  :global(.prfl-body-scroll) {
     border-top: 6px solid var(--bg-0);
+  }
+
+  .prfl-body {
+    flex: 1 0 auto;
     padding: 0;
     display: flex;
     flex-direction: column;
@@ -1204,9 +1220,9 @@
   .hud-legend {
     flex-shrink: 0;
     padding: 6px 14px 4px;
-    font-size: 8.5px;
+    font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     color: #666666;
     white-space: nowrap;
     overflow: hidden;
@@ -1396,8 +1412,13 @@
   }
 
   .row-rename-glyph {
-    font-size: 10px;
-    color: var(--fg-3);
+    padding: 1px 5px;
+    background: rgba(255, 255, 255, 0.05);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--fg-2);
+    line-height: 1.25;
     flex-shrink: 0;
   }
 
@@ -1409,7 +1430,7 @@
   }
 
   .profile-date {
-    font-size: 10px;
+    font-size: 11.5px;
     color: var(--fg-2);
     letter-spacing: 0.04em;
   }

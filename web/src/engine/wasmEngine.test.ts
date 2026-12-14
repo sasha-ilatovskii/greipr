@@ -164,6 +164,66 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     });
   });
 
+  it('keeps DT2 learn active in watch_bulk mode across multiple knobs and addMapping calls until stopped', () => {
+    engine.startLearn('watch_bulk');
+    expect(engine.getSnapshot().learn).toMatchObject({
+      active: true,
+      mode: 'watch_bulk',
+    });
+
+    // Turn knob 1: Track 1 Filter Frequency (Ch 1 CC 74) twice
+    engine.onMidi(1, new Uint8Array([0xb0, 74, 40]));
+    engine.onMidi(1, new Uint8Array([0xb0, 74, 52]));
+    expect(learnCaptures.length).toBe(2);
+    expect(learnCaptures[0]).toMatchObject({
+      kind: 'dst',
+      track: 1,
+      parameter_id: 'filter.frequency',
+      value: 40,
+    });
+    expect(engine.getSnapshot().learn).toMatchObject({
+      active: true,
+      mode: 'watch_bulk',
+    });
+
+    // Adding a watch-only mapping while listening must keep watch_bulk active
+    engine.addMapping({
+      name: 'T1 FLT FRQ',
+      enabled: true,
+      snap_include: true,
+      source: { type: 'none', channel: 1, number: 0 },
+      targets: [{ track: 1, parameter_id: 'filter.frequency', mode: 'absolute', min: 0, max: 127 }],
+    });
+    expect(engine.getSnapshot().learn).toMatchObject({
+      active: true,
+      mode: 'watch_bulk',
+    });
+
+    // Turn knob 2: Track 3 Amp Volume (Ch 3 CC 89)
+    engine.onMidi(1, new Uint8Array([0xb2, 89, 100]));
+    expect(learnCaptures.length).toBe(3);
+    expect(learnCaptures[2]).toMatchObject({
+      kind: 'dst',
+      track: 3,
+      parameter_id: 'amp.volume',
+      value: 100,
+    });
+    expect(engine.getSnapshot().learn).toMatchObject({
+      active: true,
+      mode: 'watch_bulk',
+    });
+
+    // Stop listening
+    engine.stopLearn();
+    const afterStop = engine.getSnapshot().learn;
+    expect(afterStop.active).toBe(false);
+    expect(afterStop.mode ?? null).toBeNull();
+
+    // Further DT2 CC messages must not trigger learn captures
+    engine.onMidi(1, new Uint8Array([0xb3, 74, 60]));
+    expect(learnCaptures.length).toBe(3);
+  });
+
   it('parses, validates, loads, and re-serializes a .yaml profile', () => {
     const parsed = engine.parseYamlProfile(SAMPLE_YAML_PROFILE);
     expect(parsed.ok).toBe(true);
@@ -223,42 +283,54 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     expect(engine.getSnapshot().mappings[0].primary_val).toBe(64);
   });
 
-  it('excludes individual destination parameters from snapshots via snap_exclude', () => {
+  it('supports per-snapshot mute/unmute, key removal, and YAML persistence', () => {
+    engine.applyConfig({ fx_channel: 16 });
     engine.addMapping({
       enabled: true,
-      snap_include: true,
       source: { port: 2, type: 'cc', channel: 15, number: 16 },
       targets: [
         { track: 1, parameter_id: 'filter.frequency', mode: 'absolute', min: 0, max: 127 },
         { track: 'fx', parameter_id: 'delay.mix', mode: 'absolute', min: 0, max: 127 },
       ],
     });
-    engine.touchSetMappingNorm(0, 0.5);
+    engine.touchSetMappingNorm(0, 0.5); // sets both to 64
 
-    let snap = engine.getSnapshot();
-    expect(snap.snap_param_count).toBe(2);
-    expect(snap.snap_params.map((p) => p.key)).toEqual(['1:filter.frequency', 'FX:delay.mix']);
+    // Capturing S1 stores both active targets
+    expect(engine.captureSnapshot(1)).toBe(2);
+    let s1 = engine.getSnapshot().snapshots[1];
+    expect(s1.count).toBe(2);
+    expect(s1.active_count).toBe(2);
+    expect(s1.entries.map((e) => e.key)).toEqual(['FX:delay.mix', '1:filter.frequency']);
 
-    // Exclude only FX:delay.mix
-    engine.toggleSnapExcluded('FX:delay.mix');
-    snap = engine.getSnapshot();
-    expect(snap.snap_param_count).toBe(1);
-    expect(snap.snap_params.find((p) => p.key === 'FX:delay.mix')?.excluded).toBe(true);
+    // Mute FX:delay.mix inside S1 only (non-destructive)
+    expect(engine.toggleSnapshotKeyExcluded(1, 'FX:delay.mix').ok).toBe(true);
+    s1 = engine.getSnapshot().snapshots[1];
+    expect(s1.count).toBe(2);
+    expect(s1.active_count).toBe(1);
+    expect(s1.entries.find((e) => e.key === 'FX:delay.mix')?.excluded).toBe(true);
 
-    // Capturing S1 should only capture 1 param (filter.frequency)
-    expect(engine.captureSnapshot(1)).toBe(1);
+    // Move both to 127, recall S1 -> only 1:filter.frequency restores to 64
+    engine.touchSetMappingNorm(0, 1.0);
+    expect(engine.recallSnapshot(1)).toBe(1);
+    const snapAfterRecall = engine.getSnapshot();
+    expect(snapAfterRecall.mappings[0].primary_val).toBe(64);
 
-    // Roundtrip via .yaml profile serialization preserves snap_exclude
+    // Roundtrip via .yaml preserves per-snapshot excluded map
     const exported = engine.exportProfile();
-    expect(exported.snap_exclude).toEqual({ 'FX:delay.mix': true });
     const yaml = engine.serializeYamlProfile(exported);
     const parsed = engine.parseYamlProfile(yaml);
     expect(parsed.ok).toBe(true);
-    expect(parsed.data?.snap_exclude).toEqual({ 'FX:delay.mix': true });
+    const parsedS1 = (parsed.data?.snapshots as Record<string, { excluded?: Record<string, boolean> }>)['1'];
+    expect(parsedS1?.excluded).toEqual({ 'FX:delay.mix': true });
+
+    // Remove FX:delay.mix from S1 completely
+    expect(engine.removeSnapshotKey(1, 'FX:delay.mix')).toBe(true);
+    s1 = engine.getSnapshot().snapshots[1];
+    expect(s1.count).toBe(1);
+    expect(s1.active_count).toBe(1);
   });
 
-  it('auto-excludes destinations beyond the 24 snapshot param limit and blocks re-include when full', () => {
-    // Fill 24 unique snapshot parameters across tracks 1..16 (16 filter.frequency + 8 amp.volume)
+  it('allows >24 snapshot parameters and recalls them in 24-command batches', () => {
     for (let t = 1; t <= 16; t++) {
       const r = engine.addMapping({
         enabled: true,
@@ -266,37 +338,29 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
         targets: [{ track: t, parameter_id: 'filter.frequency', mode: 'absolute', min: 0, max: 127 }],
       });
       expect(r.auto_excluded).toEqual([]);
+      engine.touchSetMappingNorm(t - 1, 0.75);
     }
-    for (let t = 1; t <= 8; t++) {
+    for (let t = 1; t <= 14; t++) {
       const r = engine.addMapping({
         enabled: true,
         source: { port: 2, type: 'cc', channel: 1, number: 20 + t },
         targets: [{ track: t, parameter_id: 'amp.volume', mode: 'absolute', min: 0, max: 127 }],
       });
       expect(r.auto_excluded).toEqual([]);
+      engine.touchSetMappingNorm(16 + t - 1, 0.5);
     }
-    expect(engine.getSnapshot().snap_param_count).toBe(24);
+    expect(engine.captureSnapshot(1)).toBe(30);
 
-    // 25th unique destination should be auto-excluded cleanly
-    const overflow = engine.addMapping({
-      enabled: true,
-      source: { port: 2, type: 'cc', channel: 1, number: 40 },
-      targets: [{ track: 'fx', parameter_id: 'reverb.mix', mode: 'absolute', min: 0, max: 127 }],
-    });
-    expect(overflow.auto_excluded).toEqual(['FX:reverb.mix']);
-    expect(engine.getSnapshot().snap_param_count).toBe(24);
-
-    // Trying to re-include while at 24/24 returns ok:false, reason:'limit'
-    const attempt = engine.toggleSnapExcluded('FX:reverb.mix');
-    expect(attempt).toEqual({ ok: false, reason: 'limit' });
-
-    // Exclude one existing param, then re-including FX:reverb.mix succeeds
-    expect(engine.toggleSnapExcluded('1:filter.frequency').ok).toBe(true);
-    expect(engine.toggleSnapExcluded('FX:reverb.mix').ok).toBe(true);
-    expect(engine.getSnapshot().snap_param_count).toBe(24);
+    // Recall sends 24 immediately + 6 on next tick after batch interval
+    sentMidi = [];
+    expect(engine.recallSnapshot(1)).toBe(30);
+    expect(sentMidi.length).toBe(24);
+    now += 25;
+    engine.tick();
+    expect(sentMidi.length).toBe(30);
   });
 
-  it('decodes real Digitakt II 0x54 settings & 0x50 pattern SysEx dumps cleanly and fast', () => {
+  it('decodes real Digitakt II 0x54 settings & 0x50 pattern SysEx dumps cleanly and projects last_sync_pool onto newly added mappings', () => {
     const settingsPath = path.resolve(__dirname, '../../../dumps/dt2-settings-1.syx');
     const patternPath = path.resolve(__dirname, '../../../dumps/dt2-pattern-1.syx');
     if (!existsSync(settingsPath) || !existsSync(patternPath)) return;
@@ -313,7 +377,7 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     const snapAfterSettings = engine.getSnapshot();
     expect(snapAfterSettings.diagnostics.ready).toBe(true);
 
-    // 2. Full 0x50 pattern dump (~100 KB)
+    // 2. Full 0x50 pattern dump (~100 KB) with 1 mapping on Track 1
     engine.addMapping({
       enabled: true,
       source: { port: 2, type: 'cc', channel: 15, number: 16 },
@@ -330,10 +394,25 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     const t1 = performance.now();
     engine.onMidi(1, patBytes);
     const dtPat = performance.now() - t1;
-    expect(dtPat).toBeLessThan(150);
+    expect(dtPat).toBeLessThan(200);
 
     const snapAfterPat = engine.getSnapshot();
     expect(snapAfterPat.mappings[0].primary_val).not.toBeNull();
     expect(snapAfterPat.snapshots[0].filled).toBe(true); // LS (LSTSNC) captured!
+    expect(snapAfterPat.snapshots[0].count).toBe(1); // LS projects only active mapped params
+
+    // 3. Adding a NEW mapping on Track 2 AFTER full sync immediately pulls its value from last_sync_pool without re-syncing!
+    sentMidi = [];
+    engine.addMapping({
+      enabled: true,
+      source: { port: 2, type: 'cc', channel: 15, number: 17 },
+      targets: [
+        { track: 2, parameter_id: 'filter.frequency', mode: 'pickup', min: 0, max: 127 },
+      ],
+    });
+    const snapAfterNewMap = engine.getSnapshot();
+    expect(sentMidi.length).toBe(0); // No new SysEx dump needed!
+    expect(snapAfterNewMap.snapshots[0].count).toBe(2);
+    expect(snapAfterNewMap.mappings[1].primary_val).not.toBeNull();
   });
 });

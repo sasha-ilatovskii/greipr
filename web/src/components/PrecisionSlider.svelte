@@ -168,7 +168,7 @@
   }
 
   .fine-tag {
-    font-size: 9px;
+    font-size: 11px;
     padding: 1px 4px;
     border-radius: 3px;
     background: var(--accent-cyan-bg);

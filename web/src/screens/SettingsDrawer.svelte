@@ -3,6 +3,7 @@
   import { greipr, type SelectOption } from "@/state/greiprStore.svelte";
   import OptionStepper from "@/components/OptionStepper.svelte";
   import NumberStepper from "@/components/NumberStepper.svelte";
+  import ScrollArea from "@/components/ScrollArea.svelte";
   import type { GreiprConfig } from "@/types/greipr";
 
   const snap = $derived(greipr.snapshot);
@@ -169,8 +170,9 @@
   </header>
 
   <!-- Exclusive Accordion Settings Body -->
-  <div class="settings-body scroll-y" bind:this={bodyEl}>
-    <div class="settings-stack">
+  <ScrollArea class="settings-body-scroll" bind:viewport={bodyEl}>
+    <div class="settings-body">
+      <div class="settings-stack">
       <!-- 1. MIDI PORTS -->
       <section
         class="collapse-group"
@@ -640,8 +642,9 @@
           </div>
         {/if}
       </section>
+      </div>
     </div>
-  </div>
+  </ScrollArea>
 </div>
 
 <style>
@@ -706,9 +709,9 @@
   }
 
   .header-warn-tag {
-    font-size: 9.5px;
+    font-size: 11px;
     font-weight: 900;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     padding: 2px 6px;
     background: #2a2604;
     color: var(--accent-amber);
@@ -759,9 +762,12 @@
   }
 
   /* Body & Exclusive Neutral Accordion */
-  .settings-body {
-    flex: 1;
+  :global(.settings-body-scroll) {
     border-top: 6px solid var(--bg-0);
+  }
+
+  .settings-body {
+    flex: 1 0 auto;
     padding: 0;
     display: flex;
     flex-direction: column;
@@ -915,9 +921,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     color: var(--fg-2);
   }
 
@@ -932,7 +938,7 @@
     background: #141414;
     display: flex;
     align-items: center;
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 700;
     letter-spacing: 0.06em;
     color: var(--fg-2);
@@ -981,9 +987,9 @@
   }
 
   .ptag {
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
     color: var(--fg-2);
   }
 
@@ -1061,9 +1067,9 @@
   }
 
   .meta-lbl {
-    font-size: 8.5px;
+    font-size: 10.5px;
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
   }
 
@@ -1085,7 +1091,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 10.5px;
+    font-size: 11.5px;
   }
 
   .trk-num {
@@ -1225,7 +1231,7 @@
   }
 
   .row-sub {
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 700;
     letter-spacing: 0.08em;
     opacity: 0.72;

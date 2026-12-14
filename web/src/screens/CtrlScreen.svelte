@@ -7,6 +7,7 @@
   import CurvePlot from "@/components/CurvePlot.svelte";
   import HoldButton from "@/components/HoldButton.svelte";
   import OrthoKeyboard from "@/components/OrthoKeyboard.svelte";
+  import ScrollArea from "@/components/ScrollArea.svelte";
   import {
     fullParamLabel,
     fullSectionLabel,
@@ -67,19 +68,27 @@
       ? window.matchMedia("(orientation: landscape)").matches
       : false,
   );
+  let isWideDesktop = $state(
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 1024px)").matches
+      : false,
+  );
   const isSplitView = $derived(isLandscape || !isNarrowViewport);
   let listBodyEl = $state<HTMLDivElement | null>(null);
 
   onMount(() => {
     const mqNarrow = window.matchMedia("(max-width: 859px)");
     const mqLand = window.matchMedia("(orientation: landscape)");
+    const mqWide = window.matchMedia("(min-width: 1024px)");
     const sync = () => {
       isNarrowViewport = mqNarrow.matches;
       isLandscape = mqLand.matches;
+      isWideDesktop = mqWide.matches;
     };
     sync();
     mqNarrow.addEventListener("change", sync);
     mqLand.addEventListener("change", sync);
+    mqWide.addEventListener("change", sync);
     greipr.draftLeaveGuard = () =>
       draftDirty
         ? {
@@ -96,6 +105,7 @@
     return () => {
       mqNarrow.removeEventListener("change", sync);
       mqLand.removeEventListener("change", sync);
+      mqWide.removeEventListener("change", sync);
     };
   });
 
@@ -106,12 +116,34 @@
   });
 
   onDestroy(() => {
+    if (
+      greipr.snapshot?.learn.active &&
+      greipr.snapshot.learn.mode === "watch_bulk"
+    ) {
+      greipr.stopLearn();
+    }
     greipr.hideBottomBar = false;
     greipr.draftLeaveGuard = null;
     cancelRowHold();
     if (pendingSelectTimer) {
       clearTimeout(pendingSelectTimer);
       pendingSelectTimer = null;
+    }
+  });
+
+  // Bulk Watch-Only Learn state (continuous DT2 knob listener)
+  const bulkWatchActive = $derived(
+    Boolean(learn?.active && learn.mode === "watch_bulk"),
+  );
+  let bulkWatchAddedCount = $state(0);
+  let bulkWatchLastLabel = $state<string | null>(null);
+  let bulkWatchSeenKeys = new Set<string>();
+
+  $effect(() => {
+    if (!bulkWatchActive) {
+      bulkWatchSeenKeys.clear();
+      bulkWatchAddedCount = 0;
+      bulkWatchLastLabel = null;
     }
   });
 
@@ -132,7 +164,35 @@
   let openPanel = $state<DetailAccordionPanel>(null);
   let detailBodyEl = $state<HTMLDivElement | null>(null);
 
+  const valueOpen = $derived(
+    isWideDesktop
+      ? openPanel === "value" || openPanel === "gate"
+      : openPanel === "value",
+  );
+  const gateOpen = $derived(
+    isWideDesktop
+      ? openPanel === "value" || openPanel === "gate"
+      : openPanel === "gate",
+  );
+  const targetOpen = $derived(
+    isWideDesktop
+      ? openPanel === "target" || openPanel === "shaping"
+      : openPanel === "target",
+  );
+
   function togglePanel(panel: Exclude<DetailAccordionPanel, null>) {
+    if (isWideDesktop) {
+      if (panel === "value" || panel === "gate") {
+        openPanel =
+          openPanel === "value" || openPanel === "gate" ? null : "value";
+        return;
+      }
+      if (panel === "target" || panel === "shaping") {
+        openPanel =
+          openPanel === "target" || openPanel === "shaping" ? null : "target";
+        return;
+      }
+    }
     openPanel = openPanel === panel ? null : panel;
   }
 
@@ -376,35 +436,13 @@
     return `${t.track}:${t.parameter_id}`;
   }
 
-  const activeTargetSnapStatus = $derived.by(() => {
-    const key = targetStateKey(activeTarget);
-    if (!key || !snap) return null;
-    const used = snap.snap_param_count;
-    const limit = snap.max_snap_params;
-    const existing = snap.snap_params.find((p) => p.key === key);
-    if (existing) {
-      return {
-        key,
-        state: existing.excluded
-          ? ("excluded" as const)
-          : ("included" as const),
-        used,
-        limit,
-      };
-    }
-    if (used >= limit) {
-      return { key, state: "limit_full" as const, used, limit };
-    }
-    return { key, state: "will_include" as const, used, limit };
-  });
-
   function saveDraft() {
     if (!draft) return;
     const validTargets = draft.targets.filter(
       (t) => t.track !== "" && t.parameter_id !== "",
     );
     if (validTargets.length === 0) {
-      greipr.showToast("Pick or Learn a Destination first", "warn");
+      greipr.showToast("Pick or Learn a Target first", "warn");
       return;
     }
     const toSave: Mapping = {
@@ -413,39 +451,20 @@
       targets: validTargets,
     };
     greipr.stopLearn();
-    const limit = greipr.snapshot?.max_snap_params ?? 24;
     if (draftIsNew || draftIndex === null) {
-      const res = greipr.addMapping(toSave);
+      greipr.addMapping(toSave);
       draftIsNew = false;
       draftDirty = false;
       const newIdx = (greipr.snapshot?.mappings.length ?? 1) - 1;
       draftIndex = newIdx;
       greipr.selectedMappingIdx = newIdx;
       loadDraftFromMapping(newIdx);
-      const excl = res?.auto_excluded ?? [];
-      if (excl.length > 0) {
-        greipr.showToast(
-          `Saved — ${excl.length} dest excluded from snapshots (${limit}/${limit} limit)`,
-          "warn",
-          4500,
-        );
-      } else {
-        greipr.showToast("Mapping created", "ok");
-      }
+      greipr.showToast("Mapping created", "ok");
     } else {
-      const res = greipr.replaceMapping(draftIndex, toSave);
+      greipr.replaceMapping(draftIndex, toSave);
       draftDirty = false;
       loadDraftFromMapping(draftIndex, true);
-      const excl = res?.auto_excluded ?? [];
-      if (excl.length > 0) {
-        greipr.showToast(
-          `Saved — ${excl.length} dest excluded from snapshots (${limit}/${limit} limit)`,
-          "warn",
-          4500,
-        );
-      } else {
-        greipr.showToast("Mapping saved", "ok");
-      }
+      greipr.showToast("Mapping saved", "ok");
     }
   }
 
@@ -611,6 +630,101 @@
       trigger: "TRG",
     };
     return map[mode] ?? mode.toUpperCase();
+  }
+
+  function handleBulkWatchCapture(cap: LearnCapture) {
+    if (!cap.parameter_id || cap.track === undefined || cap.track === "") return;
+    const p = paramById.get(cap.parameter_id);
+    const target: MappingTarget = {
+      ...createEmptyTarget("absolute"),
+      track: cap.track,
+      parameter_id: cap.parameter_id,
+      min: p?.min ?? 0,
+      max: p?.max ?? 127,
+    };
+    const key = targetStateKey(target);
+    if (!key || bulkWatchSeenKeys.has(key)) return;
+    bulkWatchSeenKeys.add(key);
+
+    const shortLabel = formatDestLabelShort(target);
+    const currentMappings = greipr.snapshot?.mappings ?? [];
+    const alreadyMapped = currentMappings.some(
+      (m) =>
+        (m.enabled || m.source.type === "none") &&
+        m.targets.some((t) => targetStateKey(t) === key),
+    );
+    if (alreadyMapped) {
+      greipr.showToast(`Already mapped: ${shortLabel}`, "info", 1600);
+      return;
+    }
+
+    const spec: Partial<Mapping> = {
+      name: buildAutoName([target]).toUpperCase(),
+      enabled: true,
+      snap_include: true,
+      source: {
+        port: null,
+        port_name: null,
+        type: "none",
+        enc_fmt: null,
+        channel: 1,
+        number: 0,
+        gate_type: "none",
+        gate_timeout_ms: 0,
+      },
+      targets: [target],
+    };
+
+    const res = greipr.addMapping(spec);
+    if (res) {
+      bulkWatchAddedCount += 1;
+      bulkWatchLastLabel = shortLabel;
+      greipr.showToast(`+ WATCH: ${shortLabel}`, "ok", 1800);
+      const newIdx = (greipr.snapshot?.mappings.length ?? 1) - 1;
+      requestAnimationFrame(() => {
+        const row = listBodyEl?.querySelector<HTMLElement>(
+          `[data-map-index="${newIdx}"]`,
+        );
+        row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+    }
+  }
+
+  function toggleBulkWatch() {
+    if (bulkWatchActive) {
+      const added = bulkWatchAddedCount;
+      greipr.stopLearn();
+      greipr.showToast(
+        added > 0
+          ? `Watch learn stopped (+${added} added)`
+          : "Watch learn stopped",
+        added > 0 ? "ok" : "info",
+        2000,
+      );
+      return;
+    }
+    if (draftDirty) {
+      greipr.showToast("Save or Cancel current draft first", "warn");
+      return;
+    }
+    if (selectMode) exitSelectMode();
+    bulkWatchSeenKeys.clear();
+    bulkWatchAddedCount = 0;
+    bulkWatchLastLabel = null;
+    greipr.startLearn("watch_bulk", handleBulkWatchCapture);
+    if (snap?.dt2_connected) {
+      greipr.showToast(
+        "WATCH LEARN ON — turn knobs on Digitakt II",
+        "info",
+        2600,
+      );
+    } else {
+      greipr.showToast(
+        "WATCH LEARN ON — connect Digitakt II & turn knobs",
+        "warn",
+        3000,
+      );
+    }
   }
 
   // Learn handlers
@@ -825,7 +939,7 @@
       label: formatDestLabelFull(t),
     }));
     greipr.openSelect({
-      title: "DESTINATIONS",
+      title: "TARGETS",
       value: String(selectedTargetIdx),
       options,
       onSelect: (val) => {
@@ -1214,6 +1328,7 @@
   );
 
   function enterSelectMode() {
+    if (bulkWatchActive) greipr.stopLearn();
     cancelRowHold();
     expandedMappingId = null;
     selectMode = true;
@@ -1443,16 +1558,7 @@
     };
     const res = greipr.addMapping(spec);
     if (res) {
-      if (res.auto_excluded.length > 0) {
-        const limit = greipr.snapshot?.max_snap_params ?? 24;
-        greipr.showToast(
-          `Cloned • Snapshot limit (${limit}) reached — excluded from snapshot`,
-          "warn",
-          3600,
-        );
-      } else {
-        greipr.showToast(`Cloned: ${res.mapping.name || "MAPPING"}`, "ok");
-      }
+      greipr.showToast(`Cloned: ${res.mapping.name || "MAPPING"}`, "ok");
     }
   }
 
@@ -1741,6 +1847,13 @@
     return !activeParamDef;
   });
 
+  const shapingOpen = $derived(
+    !shapingDisabled &&
+      (isWideDesktop
+        ? openPanel === "target" || openPanel === "shaping"
+        : openPanel === "shaping"),
+  );
+
   $effect(() => {
     if (openPanel === "shaping" && shapingDisabled) {
       openPanel = null;
@@ -1894,6 +2007,22 @@
           </button>
           <button
             type="button"
+            class="subnav-btn step-2"
+            class:watch-rec={bulkWatchActive}
+            onclick={toggleBulkWatch}
+            aria-pressed={bulkWatchActive}
+            title={bulkWatchActive
+              ? "Stop listening for Digitakt II knobs"
+              : "Bulk Watch Learn: turn knobs on Digitakt II to auto-add watch-only mappings"}
+          >
+            {#if bulkWatchActive}
+              <span class="rec-dot" aria-hidden="true"></span>STOP
+            {:else}
+              + WATCH
+            {/if}
+          </button>
+          <button
+            type="button"
             class="subnav-btn svc-accent"
             onclick={startNewMapping}
           >
@@ -1901,6 +2030,29 @@
           </button>
         </div>
       </div>
+
+      {#if bulkWatchActive}
+        <div
+          class="bulk-watch-bar"
+          transition:slide={{ duration: 150 }}
+          role="status"
+          aria-live="polite"
+        >
+          <div class="bulk-watch-info">
+            <span class="rec-dot amber" aria-hidden="true"></span>
+            <span class="bulk-watch-text truncate">
+              {#if bulkWatchLastLabel}
+                WATCHING DT2 · {bulkWatchLastLabel}
+              {:else}
+                TURN KNOBS ON DIGITAKT II TO ADD WATCH
+              {/if}
+            </span>
+          </div>
+          <div class="bulk-watch-meta tabular">
+            <span class="bulk-watch-count">+{bulkWatchAddedCount}</span>
+          </div>
+        </div>
+      {/if}
 
       {#if headerToolsOpen}
         <div class="subnav-drawer" transition:slide={{ duration: 150 }}>
@@ -1968,8 +2120,9 @@
                 </button>
               </div>
 
-              <div class="picker-values">
-                {#if filterCat === "port"}
+              <ScrollArea class="picker-values-scroll">
+                <div class="picker-values">
+                  {#if filterCat === "port"}
                   {#each availablePortFilters as pnum}
                     <button
                       type="button"
@@ -2040,7 +2193,8 @@
                     </button>
                   {/each}
                 {/if}
-              </div>
+                </div>
+              </ScrollArea>
             {/if}
           </div>
 
@@ -2108,12 +2262,15 @@
       {/if}
     </header>
 
-    <div class="list-body scroll-y" bind:this={listBodyEl}>
-      {#if filteredMappings.length === 0 && !showDraftRow}
+    <ScrollArea bind:viewport={listBodyEl}>
+      <div class="list-body">
+        {#if filteredMappings.length === 0 && !showDraftRow}
         <div class="empty-list">
-          {mappings.length === 0
-            ? "No mappings yet.\nTap + NEW to start."
-            : "No mappings match active filters."}
+          {bulkWatchActive
+            ? "Listening to Digitakt II...\nTurn any knob to add a watch-only mapping."
+            : mappings.length === 0
+              ? "No mappings yet.\nTap + NEW or + WATCH to start."
+              : "No mappings match active filters."}
         </div>
       {:else}
         <div class="hud-legend" aria-hidden="true">
@@ -2270,7 +2427,8 @@
           </article>
         {/if}
       {/if}
-    </div>
+      </div>
+    </ScrollArea>
   </section>
 
   <!-- RIGHT PANEL: Mapping Inspector with Unified 2-row Subnav -->
@@ -2337,7 +2495,7 @@
                     *
                   </span>{/if}
               </span>
-              <span class="rename-glyph" aria-hidden="true">✎</span>
+              <span class="rename-glyph" aria-hidden="true">RENAME</span>
             </button>
           </div>
           <div class="subnav-actions">
@@ -2354,8 +2512,9 @@
       </header>
 
       {#key draftKey}
-        <div class="detail-body scroll-y" bind:this={detailBodyEl}>
-          <div class="inspector-grid">
+        <ScrollArea bind:viewport={detailBodyEl}>
+          <div class="detail-body">
+            <div class="inspector-grid">
             <!-- SURFACE 1: SOURCE (VALUE + GATE) -->
             <section class="surface-block surface-src">
               <div class="surface-stack">
@@ -2384,43 +2543,48 @@
                     snapshots without a MIDI controller input.
                   </div>
                 {:else}
+                  <div class="collapse-pair">
                   <div
                     class="collapse-group"
                     data-panel="value"
-                    class:open={openPanel === "value"}
+                    class:open={valueOpen}
                   >
                     <button
                       type="button"
                       class="collapse-head"
-                      aria-expanded={openPanel === "value"}
-                      onclick={() => togglePanel("value")}
+                      class:desktop-static={isWideDesktop}
+                      tabindex={isWideDesktop ? -1 : 0}
+                      aria-expanded={valueOpen}
+                      onclick={() => !isWideDesktop && togglePanel("value")}
                     >
                       <span class="collapse-title">VALUE</span>
                       <span class="collapse-right">
                         <span class="collapse-summary tabular truncate">
                           {formatValueSummary(draft.source)}
                         </span>
-                        <svg
-                          class="collapse-chevron"
-                          class:open={openPanel === "value"}
-                          viewBox="0 0 12 8"
-                          width="12"
-                          height="8"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M1.5 1.5L6 6L10.5 1.5"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="square"
-                            stroke-linejoin="miter"
-                          />
-                        </svg>
+                        {#if !isWideDesktop}
+                          <svg
+                            class="collapse-chevron"
+                            class:open={valueOpen}
+                            viewBox="0 0 12 8"
+                            width="12"
+                            height="8"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M1.5 1.5L6 6L10.5 1.5"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="square"
+                              stroke-linejoin="miter"
+                            />
+                          </svg>
+                        {/if}
                       </span>
                     </button>
 
-                    {#if openPanel === "value"}
+                    {#if valueOpen}
                       <div
                         class="collapse-body"
                         transition:slide={{ duration: 140 }}
@@ -2503,40 +2667,44 @@
                   <div
                     class="collapse-group"
                     data-panel="gate"
-                    class:open={openPanel === "gate"}
+                    class:open={gateOpen}
                   >
                     <button
                       type="button"
                       class="collapse-head"
-                      aria-expanded={openPanel === "gate"}
-                      onclick={() => togglePanel("gate")}
+                      class:desktop-static={isWideDesktop}
+                      tabindex={isWideDesktop ? -1 : 0}
+                      aria-expanded={gateOpen}
+                      onclick={() => !isWideDesktop && togglePanel("gate")}
                     >
                       <span class="collapse-title">GATE</span>
                       <span class="collapse-right">
                         <span class="collapse-summary tabular truncate">
                           {formatGateSummary(draft.source)}
                         </span>
-                        <svg
-                          class="collapse-chevron"
-                          class:open={openPanel === "gate"}
-                          viewBox="0 0 12 8"
-                          width="12"
-                          height="8"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M1.5 1.5L6 6L10.5 1.5"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="square"
-                            stroke-linejoin="miter"
-                          />
-                        </svg>
+                        {#if !isWideDesktop}
+                          <svg
+                            class="collapse-chevron"
+                            class:open={gateOpen}
+                            viewBox="0 0 12 8"
+                            width="12"
+                            height="8"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M1.5 1.5L6 6L10.5 1.5"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="square"
+                              stroke-linejoin="miter"
+                            />
+                          </svg>
+                        {/if}
                       </span>
                     </button>
 
-                    {#if openPanel === "gate"}
+                    {#if gateOpen}
                       {@const gt = draft.source.gate_type ?? "none"}
                       {@const gateIsNone = gt === "none"}
                       {@const gateIsMidi = !gateIsNone && gt !== "timeout"}
@@ -2616,11 +2784,47 @@
                       </div>
                     {/if}
                   </div>
+                  </div>
                 {/if}
               </div>
-              <div class="surface-rail" aria-hidden="true">
-                <span class="surface-rail-label">SOURCE</span>
-              </div>
+              {#if isWideDesktop}
+                <button
+                  type="button"
+                  class="surface-rail surface-rail-btn"
+                  class:open={valueOpen}
+                  disabled={draft.source.type === "none"}
+                  aria-expanded={draft.source.type !== "none" && valueOpen}
+                  aria-label={valueOpen
+                    ? "Collapse Source controls"
+                    : "Expand Source controls"}
+                  onclick={() => togglePanel("value")}
+                >
+                  <span class="surface-rail-label">SOURCE</span>
+                  {#if draft.source.type !== "none"}
+                    <svg
+                      class="rail-chevron"
+                      class:open={valueOpen}
+                      viewBox="0 0 12 8"
+                      width="12"
+                      height="8"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M1.5 1.5L6 6L10.5 1.5"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="square"
+                        stroke-linejoin="miter"
+                      />
+                    </svg>
+                  {/if}
+                </button>
+              {:else}
+                <div class="surface-rail" aria-hidden="true">
+                  <span class="surface-rail-label">SOURCE</span>
+                </div>
+              {/if}
             </section>
 
             <!-- SURFACE 2: DESTINATION (MULTI-DESTINATION MACRO TREE) -->
@@ -2633,7 +2837,7 @@
                     class="dest-nav-btn"
                     disabled={selectedTargetIdx <= 0}
                     onclick={() => stepDestTo(selectedTargetIdx - 1)}
-                    aria-label="Previous destination"
+                    aria-label="Previous target"
                   >
                     ◂
                   </button>
@@ -2647,7 +2851,7 @@
                     onpointercancel={onDestPointerEnd}
                     onclick={onDestCenterClick}
                     oncontextmenu={(e) => e.preventDefault()}
-                    title="Tap for destinations list • Swipe left/right to switch"
+                    title="Tap for targets list • Swipe left/right to switch"
                   >
                     {#key destSlideKey}
                       <span
@@ -2671,24 +2875,6 @@
                         {/if}
                       </span>
                     {/key}
-                    {#if activeTargetSnapStatus}
-                      <span
-                        class="dest-center-snap truncate"
-                        class:is-included={activeTargetSnapStatus.state ===
-                          "included" ||
-                          activeTargetSnapStatus.state === "will_include"}
-                        class:is-limit={activeTargetSnapStatus.state ===
-                          "limit_full"}
-                      >
-                        {#if activeTargetSnapStatus.state === "included" || activeTargetSnapStatus.state === "will_include"}
-                          INCLUDED IN SNAPSHOT
-                        {:else if activeTargetSnapStatus.state === "excluded"}
-                          EXCLUDED FROM SNAPSHOT
-                        {:else}
-                          SNAPSHOT LIMIT FULL
-                        {/if}
-                      </span>
-                    {/if}
                   </button>
 
                   <button
@@ -2696,7 +2882,7 @@
                     class="dest-nav-btn"
                     disabled={selectedTargetIdx >= draft.targets.length - 1}
                     onclick={() => stepDestTo(selectedTargetIdx + 1)}
-                    aria-label="Next destination"
+                    aria-label="Next target"
                   >
                     ▸
                   </button>
@@ -2706,8 +2892,8 @@
                       type="button"
                       class="dest-strip-act act-del"
                       onclick={() => removeDest(selectedTargetIdx)}
-                      title="Remove current destination"
-                      aria-label="Remove current destination"
+                      title="Remove current target"
+                      aria-label="Remove current target"
                     >
                       −
                     </button>
@@ -2717,8 +2903,8 @@
                     type="button"
                     class="dest-strip-act act-add"
                     onclick={addDest}
-                    title="Add destination"
-                    aria-label="Add destination"
+                    title="Add target"
+                    aria-label="Add target"
                   >
                     +
                   </button>
@@ -2726,19 +2912,22 @@
 
                 {#if activeTarget && catalog}
                   {#key `${draft.id}-${selectedTargetIdx}`}
-                    <!-- COLLAPSE 1: TARGET QUAD (TRACK | SECTION / PARAM | MODE + LEARN DST) -->
+                    <div class="collapse-pair">
+                    <!-- COLLAPSE 1: DEST QUAD (TRACK | SECTION / PARAM | MODE + LEARN DST) -->
                     <div
                       class="collapse-group"
                       data-panel="target"
-                      class:open={openPanel === "target"}
+                      class:open={targetOpen}
                     >
                       <button
                         type="button"
                         class="collapse-head"
-                        aria-expanded={openPanel === "target"}
-                        onclick={() => togglePanel("target")}
+                        class:desktop-static={isWideDesktop}
+                        tabindex={isWideDesktop ? -1 : 0}
+                        aria-expanded={targetOpen}
+                        onclick={() => !isWideDesktop && togglePanel("target")}
                       >
-                        <span class="collapse-title">TARGET</span>
+                        <span class="collapse-title">DEST</span>
                         <span class="collapse-right">
                           <span class="collapse-summary tabular truncate">
                             {formatDestTargetSummary(
@@ -2746,27 +2935,29 @@
                               draft.source,
                             )}
                           </span>
-                          <svg
-                            class="collapse-chevron"
-                            class:open={openPanel === "target"}
-                            viewBox="0 0 12 8"
-                            width="12"
-                            height="8"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M1.5 1.5L6 6L10.5 1.5"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="square"
-                              stroke-linejoin="miter"
-                            />
-                          </svg>
+                          {#if !isWideDesktop}
+                            <svg
+                              class="collapse-chevron"
+                              class:open={targetOpen}
+                              viewBox="0 0 12 8"
+                              width="12"
+                              height="8"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M1.5 1.5L6 6L10.5 1.5"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="square"
+                                stroke-linejoin="miter"
+                              />
+                            </svg>
+                          {/if}
                         </span>
                       </button>
 
-                      {#if openPanel === "target"}
+                      {#if targetOpen}
                         <div
                           class="collapse-body"
                           transition:slide={{ duration: 140 }}
@@ -2847,15 +3038,16 @@
                     <div
                       class="collapse-group"
                       data-panel="shaping"
-                      class:open={openPanel === "shaping" && !shapingDisabled}
+                      class:open={shapingOpen}
                     >
                       <button
                         type="button"
                         class="collapse-head"
+                        class:desktop-static={isWideDesktop}
+                        tabindex={isWideDesktop ? -1 : 0}
                         disabled={shapingDisabled}
-                        aria-expanded={openPanel === "shaping" &&
-                          !shapingDisabled}
-                        onclick={() => togglePanel("shaping")}
+                        aria-expanded={shapingOpen}
+                        onclick={() => !isWideDesktop && togglePanel("shaping")}
                       >
                         <span class="collapse-title">
                           {activeTarget.track === "sys" ? "ACTION" : "SHAPING"}
@@ -2864,28 +3056,29 @@
                           <span class="collapse-summary tabular truncate">
                             {formatDestShapingSummary(activeTarget)}
                           </span>
-                          <svg
-                            class="collapse-chevron"
-                            class:open={openPanel === "shaping" &&
-                              !shapingDisabled}
-                            viewBox="0 0 12 8"
-                            width="12"
-                            height="8"
-                            fill="none"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="M1.5 1.5L6 6L10.5 1.5"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="square"
-                              stroke-linejoin="miter"
-                            />
-                          </svg>
+                          {#if !isWideDesktop}
+                            <svg
+                              class="collapse-chevron"
+                              class:open={shapingOpen}
+                              viewBox="0 0 12 8"
+                              width="12"
+                              height="8"
+                              fill="none"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M1.5 1.5L6 6L10.5 1.5"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="square"
+                                stroke-linejoin="miter"
+                              />
+                            </svg>
+                          {/if}
                         </span>
                       </button>
 
-                      {#if openPanel === "shaping" && !shapingDisabled}
+                      {#if shapingOpen}
                         <div
                           class="collapse-body"
                           transition:slide={{ duration: 140 }}
@@ -3025,29 +3218,10 @@
                                 ).length,
                               )}
 
-                              {#if !isRelSource && activeTarget.mode !== "nudge"}
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={Boolean(activeTarget.range_rel)}
-                                  class="toggle-row"
-                                  class:on={Boolean(activeTarget.range_rel)}
-                                  onclick={toggleRangeRel}
-                                >
-                                  <span class="toggle-label">
-                                    RELATIVE DELTA (dMIN / dMAX)
-                                  </span>
-                                  <span
-                                    class="toggle-track"
-                                    class:on={Boolean(activeTarget.range_rel)}
-                                    aria-hidden="true"
-                                  >
-                                    <span class="toggle-thumb"></span>
-                                  </span>
-                                </button>
-                              {/if}
+                              {@const canToggleRangeRel =
+                                !isRelSource && activeTarget.mode !== "nudge"}
 
-                              <!-- 2x2 Shaping Quad + Centered Circular Curve Preview -->
+                              <!-- 2x2 Shaping Quad + Centered Circular Curve / Relative Delta Button -->
                               <div class="source-quad">
                                 <NumberStepper
                                   label={activeTarget.range_rel
@@ -3172,23 +3346,70 @@
                                   />
                                 {/if}
 
-                                <div
-                                  class="curve-center-badge"
-                                  aria-hidden="true"
-                                >
-                                  <CurvePlot
-                                    circular={true}
-                                    dimmed={!showCurve}
-                                    min={isSingleValMode
-                                      ? activeDomain.lo
-                                      : activeTarget.min}
-                                    max={activeTarget.max}
-                                    domainMin={activeParamDef.min}
-                                    domainMax={activeParamDef.max}
-                                    curve={activeTarget.curve ?? "linear"}
-                                    rangeRel={activeTarget.range_rel}
-                                  />
-                                </div>
+                                {#if canToggleRangeRel}
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={Boolean(
+                                      activeTarget.range_rel,
+                                    )}
+                                    aria-label="Range or Delta mode"
+                                    class="curve-center-badge curve-center-btn"
+                                    class:is-rel={Boolean(
+                                      activeTarget.range_rel,
+                                    )}
+                                    onclick={toggleRangeRel}
+                                    title={activeTarget.range_rel
+                                      ? "DELTA mode (dMIN / dMAX) — tap to switch to RANGE"
+                                      : "RANGE mode (MIN / MAX) — tap to switch to DELTA"}
+                                  >
+                                    <span
+                                      class="curve-bg-layer"
+                                      aria-hidden="true"
+                                    >
+                                      <CurvePlot
+                                        circular={true}
+                                        dimmed={!showCurve}
+                                        min={isSingleValMode
+                                          ? activeDomain.lo
+                                          : activeTarget.min}
+                                        max={activeTarget.max}
+                                        domainMin={activeParamDef.min}
+                                        domainMax={activeParamDef.max}
+                                        curve={activeTarget.curve ?? "linear"}
+                                        rangeRel={activeTarget.range_rel}
+                                      />
+                                    </span>
+                                    <span
+                                      class="curve-rel-overlay"
+                                      aria-hidden="true"
+                                    >
+                                      <span class="curve-rel-main">
+                                        {activeTarget.range_rel
+                                          ? "DELTA"
+                                          : "RANGE"}
+                                      </span>
+                                    </span>
+                                  </button>
+                                {:else}
+                                  <div
+                                    class="curve-center-badge"
+                                    aria-hidden="true"
+                                  >
+                                    <CurvePlot
+                                      circular={true}
+                                      dimmed={!showCurve}
+                                      min={isSingleValMode
+                                        ? activeDomain.lo
+                                        : activeTarget.min}
+                                      max={activeTarget.max}
+                                      domainMin={activeParamDef.min}
+                                      domainMax={activeParamDef.max}
+                                      curve={activeTarget.curve ?? "linear"}
+                                      rangeRel={activeTarget.range_rel}
+                                    />
+                                  </div>
+                                {/if}
                               </div>
 
                               <!-- Mode-specific Boolean Toggles -->
@@ -3363,15 +3584,52 @@
                         </div>
                       {/if}
                     </div>
+                    </div>
                   {/key}
                 {/if}
               </div>
-              <div class="surface-rail" aria-hidden="true">
-                <span class="surface-rail-label">DEST</span>
-              </div>
+              {#if isWideDesktop}
+                <button
+                  type="button"
+                  class="surface-rail surface-rail-btn"
+                  class:open={targetOpen}
+                  disabled={!activeTarget || !catalog}
+                  aria-expanded={Boolean(activeTarget && catalog) && targetOpen}
+                  aria-label={targetOpen
+                    ? "Collapse Target controls"
+                    : "Expand Target controls"}
+                  onclick={() => togglePanel("target")}
+                >
+                  <span class="surface-rail-label">TARGET</span>
+                  {#if activeTarget && catalog}
+                    <svg
+                      class="rail-chevron"
+                      class:open={targetOpen}
+                      viewBox="0 0 12 8"
+                      width="12"
+                      height="8"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M1.5 1.5L6 6L10.5 1.5"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="square"
+                        stroke-linejoin="miter"
+                      />
+                    </svg>
+                  {/if}
+                </button>
+              {:else}
+                <div class="surface-rail" aria-hidden="true">
+                  <span class="surface-rail-label">TARGET</span>
+                </div>
+              {/if}
             </section>
           </div>
-        </div>
+          </div>
+        </ScrollArea>
       {/key}
     {/if}
   </section>
@@ -3385,7 +3643,7 @@
     overflow: hidden;
   }
 
-  @media (max-width: 440px), (orientation: landscape) and (max-width: 900px) {
+  @media (max-width: 440px), (orientation: landscape) and (max-width: 1240px) {
     .ctrl-shell {
       --subnav-btn-w: 66px;
     }
@@ -3479,6 +3737,18 @@
     }
   }
 
+  @media (min-width: 1024px) {
+    .list-pane {
+      flex: 0 0 auto;
+      width: clamp(396px, 36%, 460px);
+    }
+
+    .detail-pane {
+      flex: 1 1 auto;
+      width: auto;
+    }
+  }
+
   /* Unified Flush Level-2 Subnav (equal row heights, zero border, zero gap, stepped shades) */
   .subnav {
     --subnav-row-h: 44px;
@@ -3565,7 +3835,7 @@
     padding: 1px 5px;
     background: var(--section-accent);
     color: var(--section-on-accent);
-    font-size: 9.5px;
+    font-size: 11px;
     font-weight: 900;
     letter-spacing: 0.06em;
     line-height: 1.2;
@@ -3667,6 +3937,80 @@
     font-weight: 800;
   }
 
+  .subnav-btn.watch-rec {
+    background: var(--accent-amber);
+    color: #000000;
+    font-weight: 900;
+    gap: 5px;
+  }
+
+  .rec-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #000000;
+    flex-shrink: 0;
+    animation: recBlink 1s ease-in-out infinite;
+  }
+
+  .rec-dot.amber {
+    background: var(--accent-amber);
+  }
+
+  @keyframes recBlink {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.25;
+    }
+  }
+
+  .bulk-watch-bar {
+    min-height: 36px;
+    padding: 0 12px;
+    background: #262204;
+    border-top: 1px solid var(--bg-0);
+    border-left: 3px solid var(--accent-amber);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .bulk-watch-info {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .bulk-watch-text {
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    color: var(--accent-amber);
+  }
+
+  .bulk-watch-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+  }
+
+  .bulk-watch-count {
+    padding: 1px 6px;
+    background: var(--accent-amber);
+    color: #000000;
+    font-weight: 900;
+  }
+
   .subnav-btn.svc-accent {
     background: var(--section-accent);
     color: var(--section-on-accent);
@@ -3726,10 +4070,24 @@
     background: rgba(255, 255, 255, 0.05);
   }
 
+  .name-trigger:hover .rename-glyph {
+    color: var(--fg-0);
+    background: rgba(255, 255, 255, 0.1);
+  }
+
   .rename-glyph {
-    font-size: 11px;
+    margin-left: auto;
+    padding: 2px 6px;
+    background: rgba(255, 255, 255, 0.05);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
+    line-height: 1.2;
     flex-shrink: 0;
+    transition:
+      color 0.12s ease,
+      background 0.12s ease;
   }
 
   .dirty-star {
@@ -3859,7 +4217,12 @@
     align-items: stretch;
     gap: 0;
     overflow-x: auto;
+    scrollbar-width: none;
     background: #161616;
+  }
+
+  .picker-cats::-webkit-scrollbar {
+    display: none;
   }
 
   .cat-tab {
@@ -3896,6 +4259,12 @@
     flex-shrink: 0;
   }
 
+  :global(.picker-values-scroll) {
+    flex: 0 1 auto !important;
+    max-height: 110px;
+    background: #0e0e0e;
+  }
+
   .picker-values {
     display: flex;
     flex-wrap: wrap;
@@ -3903,8 +4272,6 @@
     gap: 4px 8px;
     padding: 6px 10px;
     background: #0e0e0e;
-    max-height: 110px;
-    overflow-y: auto;
   }
 
   .val-chip {
@@ -3932,9 +4299,9 @@
   .hud-legend {
     flex-shrink: 0;
     padding: 0 2px 2px;
-    font-size: 8.5px;
+    font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.08em;
     color: color-mix(in srgb, var(--fg-2) 68%, var(--stage-bg));
     white-space: nowrap;
     overflow: hidden;
@@ -3942,8 +4309,7 @@
   }
 
   .list-body {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
     padding: 8px 8px 10px;
     display: flex;
     flex-direction: column;
@@ -4115,7 +4481,7 @@
     border-radius: var(--radius-xs);
     background: var(--accent-amber);
     color: #000000;
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 900;
     letter-spacing: 0.08em;
     line-height: 1.3;
@@ -4252,8 +4618,7 @@
   }
 
   .detail-body {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
     padding: 8px 0 env(safe-area-inset-bottom, 0px);
     display: flex;
     flex-direction: column;
@@ -4265,13 +4630,6 @@
     display: grid;
     grid-template-columns: 1fr;
     gap: 8px;
-  }
-
-  @media (min-width: 1200px) {
-    .inspector-grid {
-      grid-template-columns: minmax(320px, 1fr) minmax(420px, 1.35fr);
-      align-items: stretch;
-    }
   }
 
   .surface-block {
@@ -4288,21 +4646,39 @@
     border-top: 1px solid var(--section-accent);
   }
 
-  @media (min-width: 1200px) {
-    .surface-dest {
-      border-left: none;
-    }
-  }
-
   .surface-rail {
     width: var(--subnav-btn-w);
     flex-shrink: 0;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 8px;
     user-select: none;
     -webkit-user-select: none;
     border-left: 1px solid var(--bg-0);
+  }
+
+  .surface-rail-btn {
+    border: none;
+    border-left: 1px solid var(--bg-0);
+    border-radius: 0;
+    padding: 8px 0;
+    cursor: pointer;
+    transition:
+      background 0.12s ease,
+      color 0.12s ease,
+      filter 0.12s ease;
+  }
+
+  .surface-rail-btn:active:not(:disabled) {
+    transform: none;
+    filter: brightness(1.2);
+  }
+
+  .surface-rail-btn:disabled {
+    background-image: none !important;
+    opacity: 0.45;
   }
 
   .surface-src .surface-rail {
@@ -4311,10 +4687,30 @@
     min-height: 96px;
   }
 
+  .surface-src .surface-rail-btn:hover:not(:disabled),
+  .surface-src .surface-rail-btn.open {
+    background: #191919;
+    border-color: var(--bg-0);
+    color: var(--fg-0);
+  }
+
   .surface-dest .surface-rail {
     background: var(--section-bg);
     color: #d7e0ff;
     min-height: 136px;
+  }
+
+  @media (min-width: 1024px) {
+    .surface-dest .surface-rail {
+      min-height: 96px;
+    }
+  }
+
+  .surface-dest .surface-rail-btn:hover:not(:disabled),
+  .surface-dest .surface-rail-btn.open {
+    background: color-mix(in srgb, var(--section-accent) 26%, var(--section-bg));
+    border-color: var(--bg-0);
+    color: #ffffff;
   }
 
   .surface-rail-label {
@@ -4325,7 +4721,21 @@
     text-transform: uppercase;
     white-space: nowrap;
     line-height: 1;
-    padding: 10px 0;
+    padding: 4px 0;
+  }
+
+  .rail-chevron {
+    color: var(--section-accent);
+    flex-shrink: 0;
+    transition: transform 0.16s ease;
+  }
+
+  .surface-dest .rail-chevron {
+    color: #ffffff;
+  }
+
+  .rail-chevron.open {
+    transform: rotate(180deg);
   }
 
   .surface-stack {
@@ -4411,8 +4821,33 @@
     background: var(--section-on-accent);
   }
 
+  .collapse-pair {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .collapse-pair > .collapse-group + .collapse-group {
+    border-top: 1px solid var(--bg-0);
+  }
+
+  @media (min-width: 1024px) {
+    .collapse-pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: stretch;
+    }
+
+    .collapse-pair > .collapse-group + .collapse-group {
+      border-top: none;
+      border-left: 1px solid var(--bg-0);
+    }
+  }
+
   .collapse-group {
     width: 100%;
+    min-width: 0;
     background: var(--surface-panel);
     display: flex;
     flex-direction: column;
@@ -4434,8 +4869,17 @@
     transition: background 0.12s ease;
   }
 
-  .collapse-head:hover {
+  .collapse-head:hover:not(.desktop-static) {
     background: var(--surface-control);
+    border-color: transparent;
+  }
+
+  .collapse-head.desktop-static {
+    cursor: default;
+  }
+
+  .collapse-head.desktop-static:hover {
+    background: var(--surface-card);
     border-color: transparent;
   }
 
@@ -4499,6 +4943,7 @@
     max-width: 520px;
     margin: 0 auto;
     aspect-ratio: 1 / 1;
+    container-type: inline-size;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -4517,8 +4962,8 @@
     top: 50%;
     transform: translate(-50%, -50%);
     z-index: 4;
-    width: clamp(62px, 17vw, 80px);
-    height: clamp(62px, 17vw, 80px);
+    width: clamp(54px, 18cqi, 80px);
+    height: clamp(54px, 18cqi, 80px);
     min-height: 0;
     padding: 0;
     border: none;
@@ -4689,30 +5134,12 @@
 
   .dest-center-count {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 800;
     letter-spacing: 0.08em;
     color: var(--section-accent);
     line-height: 1;
     flex-shrink: 0;
-  }
-
-  .dest-center-snap {
-    font-family: var(--font-mono);
-    max-width: 100%;
-    font-size: 8.5px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    color: var(--fg-3);
-    line-height: 1.1;
-  }
-
-  .dest-center-snap.is-included {
-    color: var(--fg-2);
-  }
-
-  .dest-center-snap.is-limit {
-    color: var(--accent-amber);
   }
 
   .dest-strip-act {
@@ -4763,11 +5190,99 @@
     top: 50%;
     transform: translate(-50%, -50%);
     z-index: 4;
-    width: clamp(62px, 17vw, 80px);
-    height: clamp(62px, 17vw, 80px);
+    width: clamp(54px, 18cqi, 80px);
+    height: clamp(54px, 18cqi, 80px);
     border-radius: 50%;
     box-shadow: 0 0 0 6px var(--surface-panel);
     pointer-events: none;
+    overflow: hidden;
+  }
+
+  .curve-center-btn {
+    pointer-events: auto;
+    min-height: 0;
+    padding: 0;
+    background: #0b0b0b;
+    border: 1.5px solid color-mix(in srgb, var(--fg-2) 45%, transparent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition:
+      border-color 0.14s ease,
+      filter 0.12s ease,
+      transform 0.08s ease;
+  }
+
+  .curve-center-btn:hover:not(:disabled) {
+    background: #0b0b0b;
+    border-color: var(--accent-cyan);
+    filter: brightness(1.12);
+  }
+
+  .curve-center-btn:active:not(:disabled) {
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+
+  .curve-center-btn.is-rel {
+    border-color: var(--accent-cyan);
+    box-shadow:
+      0 0 0 6px var(--surface-panel),
+      0 0 12px rgba(146, 225, 230, 0.28);
+  }
+
+  .curve-bg-layer {
+    position: absolute;
+    inset: 0;
+    display: block;
+    opacity: 0.78;
+    pointer-events: none;
+    transition: opacity 0.14s ease;
+  }
+
+  .curve-center-btn.is-rel .curve-bg-layer {
+    opacity: 0.55;
+  }
+
+  .curve-rel-overlay {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    line-height: 1;
+    background: radial-gradient(
+      circle,
+      rgba(6, 10, 18, 0.72) 0%,
+      rgba(6, 10, 18, 0.32) 68%,
+      transparent 100%
+    );
+    pointer-events: none;
+  }
+
+  .curve-center-btn.is-rel .curve-rel-overlay {
+    background: radial-gradient(
+      circle,
+      rgba(10, 34, 40, 0.78) 0%,
+      rgba(146, 225, 230, 0.16) 72%,
+      rgba(146, 225, 230, 0.08) 100%
+    );
+  }
+
+  .curve-rel-main {
+    font-size: clamp(9.5px, 3.2cqi, 11px);
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    color: var(--fg-0);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  }
+
+  .curve-center-btn.is-rel .curve-rel-main {
+    color: var(--accent-cyan);
   }
 
   .shaping-steppers {
@@ -4799,6 +5314,7 @@
     white-space: pre-wrap;
     justify-content: center;
     gap: 12px;
+    flex: 1 0 auto;
     height: 100%;
   }
 
