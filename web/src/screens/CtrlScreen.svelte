@@ -3394,6 +3394,8 @@
   .list-pane {
     width: 100%;
     height: 100%;
+    min-height: 0;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     background: var(--stage-bg);
@@ -3941,6 +3943,7 @@
 
   .list-body {
     flex: 1;
+    min-height: 0;
     padding: 8px 8px 10px;
     display: flex;
     flex-direction: column;
@@ -3948,6 +3951,7 @@
   }
 
   .map-item {
+    flex-shrink: 0;
     background: var(--surface-card);
     border: 1px solid var(--surface-hairline);
     border-radius: var(--radius-xs);
@@ -4249,6 +4253,7 @@
 
   .detail-body {
     flex: 1;
+    min-height: 0;
     padding: 8px 0 env(safe-area-inset-bottom, 0px);
     display: flex;
     flex-direction: column;
