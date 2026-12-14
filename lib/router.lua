@@ -26,8 +26,10 @@ local profile_validator = load_local("profile_validator", "lib.profile_validator
 
 local PC_SYNC_DEBOUNCE_MS = 120
 local MORPH_MIN_INTERVAL_MS = 25
+local RECALL_BATCH_INTERVAL_MS = 15
 local LEARN_REL_PROBE_MS = 300
-M.MAX_SNAP_PARAMS = 24
+M.SNAP_TX_BATCH_SIZE = 24
+M.MAX_SNAP_PARAMS = 24 -- deprecated; kept only for legacy callers, no longer enforced
 
 local Router = {}
 Router.__index = Router
@@ -283,6 +285,7 @@ function M.new(deps)
     mc = deps.midi_core,
     sx = deps.sysex,
     meta = meta_engine,
+    SNAP_TX_BATCH_SIZE = M.SNAP_TX_BATCH_SIZE,
     MAX_SNAP_PARAMS = M.MAX_SNAP_PARAMS,
     send_midi = deps.send_midi or function() end,
     now_ms = deps.now_ms or function() return os.clock() * 1000 end,
@@ -333,14 +336,19 @@ function M.new(deps)
     mru_seq = {}, -- mapping_id -> monotonic trigger counter
     mru_source_norm = {}, -- mapping_id -> last physical source norm (0..1)
     mru_seq_counter = 0,
-    snapshots = {}, -- [0]=LSTSNC auto full-sync, [1..4]=user scene snapshots
-    snap_exclude = {}, -- param state_key -> true (excluded from S1..S4 snapshots)
+    last_snap_recall = nil,
+    last_snap_recall_seq = 0,
+    snapshots = {}, -- [0]=LSTSNC projected from last_sync_pool, [1..4]=user scene snapshots
+    last_sync_pool = {}, -- ephemeral full-dump cache from last sync (key -> 0..127)
+    snap_exclude = {}, -- legacy unused (per-snapshot excluded lives in snapshots[slot].excluded)
+    recall_queue = nil, -- batched recall TX queue ({ items, idx, last_send_ms, slot })
     morph = {
       active = false,
       pos = 0,
       target_slot = nil,
       base = nil,
       diff_keys = nil,
+      cursor = 1,
       last_send_ms = 0,
       pending_pos = nil,
       pending_opts = nil,
@@ -634,14 +642,7 @@ function Router:set_snap_excluded(key, excluded)
   local want = (excluded == true)
   local prev = (self.snap_exclude[key] == true)
   if want == prev then return true, "unchanged" end
-  if not want then
-    if self:count_snapshot_keys() >= M.MAX_SNAP_PARAMS then
-      return false, "limit"
-    end
-    self.snap_exclude[key] = nil
-  else
-    self.snap_exclude[key] = true
-  end
+  self.snap_exclude[key] = want and true or nil
   self.dirty = true
   self.on_change("snap_exclude_changed")
   return true, "ok"
@@ -651,62 +652,20 @@ function Router:toggle_snap_excluded(key)
   return self:set_snap_excluded(key, not self:is_snap_excluded(key))
 end
 
--- Auto-excludes newly introduced destination keys on `mapping` if including them
--- would exceed MAX_SNAP_PARAMS (24), keeping all existing snapshot params intact.
-function Router:enforce_snap_limit_for(mapping, mapping_idx)
-  local auto_excluded = {}
-  if not mapping or mapping.enabled == false or mapping.snap_include == false then
-    return auto_excluded
-  end
-  self.snap_exclude = self.snap_exclude or {}
-  local used_keys = {}
-  local used_count = 0
-  for i, m in ipairs(self.mappings or {}) do
-    if i ~= mapping_idx and m.enabled ~= false and m.snap_include ~= false then
-      for _, t in ipairs(m.targets or {}) do
-        if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
-          local k = self:state_key(t)
-          if k and not self.snap_exclude[k] and not used_keys[k] then
-            used_keys[k] = true
-            used_count = used_count + 1
-          end
-        end
-      end
-    end
-  end
-
-  local seen_new = {}
-  for _, t in ipairs(mapping.targets or {}) do
-    if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
-      local k = self:state_key(t)
-      if k and not used_keys[k] and not self.snap_exclude[k] and not seen_new[k] then
-        seen_new[k] = true
-        if used_count < M.MAX_SNAP_PARAMS then
-          used_keys[k] = true
-          used_count = used_count + 1
-        else
-          self.snap_exclude[k] = true
-          auto_excluded[#auto_excluded + 1] = k
-        end
-      end
-    end
-  end
-  if #auto_excluded > 0 then
-    self.on_change("snap_exclude_changed")
-  end
-  return auto_excluded
+-- Legacy no-op: global snapshot parameter cap was removed in favor of batched TX (SNAP_TX_BATCH_SIZE).
+function Router:enforce_snap_limit_for(_mapping, _mapping_idx)
+  return {}
 end
 
 function Router:count_snapshot_keys(override_mapping, replace_idx)
   local keys = {}
   local count = 0
-  local excl = self.snap_exclude or {}
   local function add_mapping(m)
-    if not m or m.enabled == false or m.snap_include == false then return end
+    if not m or m.enabled == false then return end
     for _, t in ipairs(m.targets or {}) do
       if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
         local k = self:state_key(t)
-        if k and not excl[k] and not keys[k] then
+        if k and not keys[k] then
           keys[k] = true
           count = count + 1
         end
@@ -726,15 +685,81 @@ function Router:count_snapshot_keys(override_mapping, replace_idx)
   return count
 end
 
+-- Projects ephemeral `last_sync_pool` onto current enabled mappings & feedback rules into slot 0 (LS).
+-- When `last_sync_pool` is populated, adding/enabling a mapping immediately pulls its value from the
+-- cached sync dump (and seeds param_state if missing) without requiring a new full SysEx dump.
+function Router:rebuild_lstsnc(silent, update_ts)
+  local pool = self.last_sync_pool
+  if not pool or next(pool) == nil then
+    return self.snapshots and self.snapshots[0] or nil
+  end
+  local values = {}
+  local targets = {}
+  local count = 0
+  local has_any_targets = false
+  local function record_from_pool(t)
+    if not t or meta_engine.is_meta_target(t) or meta_engine.is_sys_source(t) then return end
+    local k = self:state_key(t)
+    if not k then return end
+    has_any_targets = true
+    local pv = pool[k]
+    if pv ~= nil and values[k] == nil then
+      values[k] = pv
+      targets[k] = clone_target(t)
+      count = count + 1
+      if self.param_state[k] == nil then
+        self:set_param_state(k, pv, true)
+      end
+    end
+  end
+  for _, m in ipairs(self.mappings or {}) do
+    if m.enabled ~= false then
+      for _, t in ipairs(m.targets or {}) do
+        record_from_pool(t)
+      end
+    end
+  end
+  for _, fb in ipairs(self.feedback_rules or {}) do
+    if fb.enabled ~= false then
+      record_from_pool(fb.source)
+    end
+  end
+  -- Empty profile fallback: preserve pool entries so LS is usable even before creating mappings
+  if not has_any_targets then
+    for k, v in pairs(pool) do
+      values[k] = v
+      count = count + 1
+    end
+  end
+  local prev_ts = self.snapshots and self.snapshots[0] and self.snapshots[0].ts or 0
+  if count == 0 and has_any_targets then
+    self.snapshots[0] = nil
+  else
+    self.snapshots[0] = {
+      values = values,
+      targets = targets,
+      excluded = {},
+      count = count,
+      ts = (update_ts or prev_ts == 0) and self.now_ms() or prev_ts,
+    }
+  end
+  self:broadcast_sys_feedback("sys.lstsnc")
+  if self.morph and self.morph.target_slot == 0 then
+    self:reset_morph()
+  end
+  if not silent then
+    self.on_change("snapshot_captured")
+  end
+  return self.snapshots[0]
+end
+
 function Router:capture_snapshot(slot_idx, include_all, silent)
   local values = {}
   local targets = {}
   local count = 0
-  local excl = self.snap_exclude or {}
   local function record_target(t)
     if not t or meta_engine.is_meta_target(t) or meta_engine.is_sys_source(t) then return end
     local k = self:state_key(t)
-    if slot_idx ~= 0 and k and excl[k] then return end
     if k and values[k] == nil and self.param_state[k] ~= nil then
       values[k] = self.param_state[k]
       targets[k] = clone_target(t)
@@ -742,7 +767,7 @@ function Router:capture_snapshot(slot_idx, include_all, silent)
     end
   end
   for _, m in ipairs(self.mappings) do
-    if m.enabled ~= false and (slot_idx == 0 or m.snap_include ~= false) then
+    if m.enabled ~= false then
       for _, t in ipairs(m.targets or {}) do
         record_target(t)
       end
@@ -750,7 +775,9 @@ function Router:capture_snapshot(slot_idx, include_all, silent)
   end
   if slot_idx == 0 then
     for _, fb in ipairs(self.feedback_rules or {}) do
-      record_target(fb.source)
+      if fb.enabled ~= false then
+        record_target(fb.source)
+      end
     end
     -- For full-sync (LSTSNC slot 0) or fallback when no mapped params have cached values yet
     if include_all or count == 0 then
@@ -761,10 +788,15 @@ function Router:capture_snapshot(slot_idx, include_all, silent)
         end
       end
     end
+    self.last_sync_pool = self.last_sync_pool or {}
+    for k, v in pairs(values) do
+      self.last_sync_pool[k] = v
+    end
   end
   self.snapshots[slot_idx] = {
     values = values,
     targets = targets,
+    excluded = {},
     count = count,
     ts = self.now_ms(),
   }
@@ -785,6 +817,68 @@ function Router:capture_snapshot(slot_idx, include_all, silent)
   return self.snapshots[slot_idx]
 end
 
+function Router:is_snapshot_key_excluded(slot_idx, key)
+  local snap = self.snapshots and self.snapshots[slot_idx]
+  if not snap or not snap.excluded or not key then return false end
+  return snap.excluded[key] == true
+end
+
+function Router:set_snapshot_key_excluded(slot_idx, key, excluded)
+  if type(slot_idx) ~= "number" or slot_idx < 1 or slot_idx > 4 then return false, "invalid_slot" end
+  local snap = self.snapshots and self.snapshots[slot_idx]
+  if not snap or not snap.values or snap.values[key] == nil then return false, "missing_key" end
+  snap.excluded = snap.excluded or {}
+  local want = (excluded == true)
+  local prev = (snap.excluded[key] == true)
+  if want == prev then return true, "unchanged" end
+  snap.excluded[key] = want and true or nil
+  self.dirty = true
+  if self.morph and self.morph.target_slot == slot_idx then
+    self:reset_morph()
+  end
+  self.on_change("snapshot_updated")
+  return true, "ok"
+end
+
+function Router:toggle_snapshot_key_excluded(slot_idx, key)
+  return self:set_snapshot_key_excluded(slot_idx, key, not self:is_snapshot_key_excluded(slot_idx, key))
+end
+
+function Router:remove_snapshot_key(slot_idx, key)
+  if type(slot_idx) ~= "number" or slot_idx < 1 or slot_idx > 4 then return false end
+  local snap = self.snapshots and self.snapshots[slot_idx]
+  if not snap or not snap.values or snap.values[key] == nil then return false end
+  snap.values[key] = nil
+  if snap.targets then snap.targets[key] = nil end
+  if snap.excluded then snap.excluded[key] = nil end
+  local cnt = 0
+  for _ in pairs(snap.values) do cnt = cnt + 1 end
+  snap.count = cnt
+  if cnt == 0 then
+    self:clear_snapshot(slot_idx)
+    return true
+  end
+  self.dirty = true
+  if self.morph and self.morph.target_slot == slot_idx then
+    self:reset_morph()
+  end
+  self.on_change("snapshot_updated")
+  return true
+end
+
+function Router:snapshot_active_count(slot_idx)
+  local snap = self.snapshots and self.snapshots[slot_idx]
+  if not snap or not snap.values then return 0 end
+  local excl = (slot_idx >= 1) and snap.excluded or nil
+  local cnt = 0
+  for k in pairs(snap.values) do
+    if not (excl and excl[k] == true) then
+      cnt = cnt + 1
+    end
+  end
+  return cnt
+end
+
 local function parse_param_key(key)
   if type(key) ~= "string" then return nil, nil end
   local trk_s, pid = string.match(key, "^([^:]+):(.+)$")
@@ -796,38 +890,113 @@ local function parse_param_key(key)
   return tonumber(trk_s), pid
 end
 
+function Router:send_snapshot_entry(entry)
+  if entry.target then
+    return self:send_target(entry.target, entry.value, nil) ~= nil
+  end
+  local trk, pid = parse_param_key(entry.key)
+  if trk and pid and self.dt2.BY_ID[pid] then
+    return self:send_target({ track = trk, parameter_id = pid }, entry.value, nil) ~= nil
+  end
+  self:set_param_state(entry.key, entry.value, true)
+  return true
+end
+
 function Router:recall_snapshot(slot_idx)
   local snap = self.snapshots[slot_idx]
   if not snap or not snap.values then return 0 end
   self:reset_morph()
-  local sent_count = 0
+  self.recall_queue = nil
+
+  local excl = (slot_idx >= 1) and snap.excluded or nil
+  local items = {}
   for k, v in pairs(snap.values) do
-    local t = snap.targets and snap.targets[k]
-    if t then
-      if self:send_target(t, v, nil) ~= nil then
-        sent_count = sent_count + 1
-      end
-    else
-      local trk, pid = parse_param_key(k)
-      if trk and pid and self.dt2.BY_ID[pid] then
-        if self:send_target({ track = trk, parameter_id = pid }, v, nil) ~= nil then
-          sent_count = sent_count + 1
-        end
-      else
-        self:set_param_state(k, v, true)
-        sent_count = sent_count + 1
-      end
+    if not (excl and excl[k] == true) then
+      items[#items + 1] = {
+        key = k,
+        value = v,
+        target = snap.targets and snap.targets[k] or nil,
+      }
     end
   end
+  if #items == 0 then return 0 end
+  table.sort(items, function(a, b) return a.key < b.key end)
+
+  local batch = M.SNAP_TX_BATCH_SIZE or 24
+  local first_n = math.min(#items, batch)
+  local sent_count = 0
+  for i = 1, first_n do
+    if self:send_snapshot_entry(items[i]) then
+      sent_count = sent_count + 1
+    end
+  end
+
+  local queued_tail = 0
+  if #items > first_n and self.config.armed then
+    self.recall_queue = {
+      items = items,
+      idx = first_n + 1,
+      last_send_ms = self.now_ms(),
+      slot = slot_idx,
+    }
+    queued_tail = #items - first_n
+  end
+
+  local total = sent_count + queued_tail
+  if total > 0 then
+    self.last_snap_recall_seq = (self.last_snap_recall_seq or 0) + 1
+    self.last_snap_recall = {
+      slot = slot_idx,
+      label = (slot_idx == 0) and "LS" or ("S" .. tostring(slot_idx)),
+      count = total,
+      seq = self.last_snap_recall_seq,
+    }
+  end
+
   self.on_change("snapshot_recalled")
-  return sent_count
+  return total
+end
+
+function Router:flush_pending_recall(now)
+  local q = self.recall_queue
+  if not q then return false end
+  if not self.config.armed then
+    self.recall_queue = nil
+    return false
+  end
+  now = now or self.now_ms()
+  if (now - (q.last_send_ms or 0)) < RECALL_BATCH_INTERVAL_MS then
+    return false
+  end
+  local batch = M.SNAP_TX_BATCH_SIZE or 24
+  local sent = 0
+  local items = q.items
+  local idx = q.idx or 1
+  local n = #items
+  while idx <= n and sent < batch do
+    self:send_snapshot_entry(items[idx])
+    idx = idx + 1
+    sent = sent + 1
+  end
+  q.idx = idx
+  q.last_send_ms = now
+  if idx > n then
+    self.recall_queue = nil
+    self.on_change("snapshot_recalled")
+  end
+  return sent > 0
 end
 
 function Router:clear_snapshot(slot_idx)
   if not self.snapshots[slot_idx] then return false end
   self.snapshots[slot_idx] = nil
-  if slot_idx >= 1 then
+  if slot_idx == 0 then
+    self.last_sync_pool = {}
+  elseif slot_idx >= 1 then
     self.dirty = true
+  end
+  if self.recall_queue and self.recall_queue.slot == slot_idx then
+    self.recall_queue = nil
   end
   if slot_idx == 0 then
     self:broadcast_sys_feedback("sys.lstsnc")
@@ -907,6 +1076,7 @@ function Router:panic_reset(opts)
   self.touch_gate_held = {}
   self.gate_deadlines = {}
   self.enc_accum = {}
+  self.recall_queue = nil
   local recalled = 0
   if want_ls and self.config.armed and self.snapshots and self.snapshots[0] then
     recalled = self:recall_snapshot(0)
@@ -930,6 +1100,7 @@ function Router:reset_morph()
   m.target_slot = nil
   m.base = nil
   m.diff_keys = nil
+  m.cursor = 1
   m.pending_pos = nil
   m.pending_opts = nil
   m.safe_warned = false
@@ -945,35 +1116,59 @@ function Router:apply_morph_now(pos, opts, now)
   local disc_mode = (opts and opts.discrete_mode) or "cont"
   local origin_source = opts and opts.origin_source or nil
   local shaped = self.mc.transform_normalized(pos, { curve = curve, invert = false })
+  local batch = M.SNAP_TX_BATCH_SIZE or 24
+  local diffs = m.diff_keys
+  local n = #diffs
   local sent_count = 0
+  local any_remaining = false
 
-  for _, entry in ipairs(m.diff_keys) do
-    local next_v = nil
-    if entry.is_discrete then
-      if disc_mode == "all" then
-        next_v = (shaped >= 0.5) and entry.target_v or entry.base_v
+  if n > 0 then
+    local start_idx = m.cursor or 1
+    if start_idx < 1 or start_idx > n then start_idx = 1 end
+    local next_cursor = start_idx
+    for step = 0, n - 1 do
+      local idx = ((start_idx - 1 + step) % n) + 1
+      local entry = diffs[idx]
+      local next_v = nil
+      if entry.is_discrete then
+        if disc_mode == "all" then
+          next_v = (shaped >= 0.5) and entry.target_v or entry.base_v
+        end
+      else
+        next_v = self.mc.clamp(self.mc.round(entry.base_v + shaped * (entry.target_v - entry.base_v)), 0, 127)
       end
-    else
-      next_v = self.mc.clamp(self.mc.round(entry.base_v + shaped * (entry.target_v - entry.base_v)), 0, 127)
-    end
-    if next_v ~= nil and next_v ~= self.param_state[entry.key] then
-      if self:send_target(entry.target, next_v, origin_source) ~= nil then
-        sent_count = sent_count + 1
+      if next_v ~= nil and next_v ~= self.param_state[entry.key] then
+        if sent_count < batch then
+          if self:send_target(entry.target, next_v, origin_source) ~= nil then
+            sent_count = sent_count + 1
+          end
+          next_cursor = (idx % n) + 1
+        else
+          any_remaining = true
+          break
+        end
       end
     end
+    m.cursor = next_cursor
   end
 
   m.last_send_ms = now
-  m.pending_pos = nil
-  m.pending_opts = nil
+  if any_remaining then
+    m.pending_pos = pos
+    m.pending_opts = opts
+  else
+    m.pending_pos = nil
+    m.pending_opts = nil
+  end
   m.pos = pos
-  if pos <= 0 then
+  if pos <= 0 and not any_remaining then
     m.active = false
     m.base = nil
     m.diff_keys = nil
+    m.cursor = 1
     m.target_slot = nil
   else
-    m.active = true
+    m.active = (pos > 0) or any_remaining
   end
   self:broadcast_sys_feedback("sys.morph")
   if sent_count > 0 then
@@ -993,6 +1188,9 @@ function Router:set_morph(pos, opts)
   if not snap or not snap.values then
     return false, "empty"
   end
+  if slot >= 1 and self:snapshot_active_count(slot) == 0 then
+    return false, "empty"
+  end
 
   if not self.config.armed then
     if not self.morph.safe_warned then
@@ -1002,37 +1200,43 @@ function Router:set_morph(pos, opts)
     return false, "safe_quiet"
   end
   self.morph.safe_warned = false
+  self.recall_queue = nil
 
   local m = self.morph
   if m.target_slot ~= slot or not m.base or not m.diff_keys then
     local base = {}
     local diffs = {}
+    local excl = (slot >= 1) and snap.excluded or nil
     for k, target_v in pairs(snap.values) do
-      local bv = self.param_state[k]
-      if bv ~= nil and bv ~= target_v then
-        local t = snap.targets and snap.targets[k]
-        if not t then
-          local trk, pid = parse_param_key(k)
-          if trk and pid and self.dt2.BY_ID[pid] then
-            t = { track = trk, parameter_id = pid }
+      if not (excl and excl[k] == true) then
+        local bv = self.param_state[k]
+        if bv ~= nil and bv ~= target_v then
+          local t = snap.targets and snap.targets[k]
+          if not t then
+            local trk, pid = parse_param_key(k)
+            if trk and pid and self.dt2.BY_ID[pid] then
+              t = { track = trk, parameter_id = pid }
+            end
           end
-        end
-        if t and t.parameter_id then
-          local pdef = self.dt2.BY_ID[t.parameter_id]
-          base[k] = bv
-          diffs[#diffs + 1] = {
-            key = k,
-            target = t,
-            base_v = bv,
-            target_v = target_v,
-            is_discrete = is_discrete_morph_param(pdef),
-          }
+          if t and t.parameter_id then
+            local pdef = self.dt2.BY_ID[t.parameter_id]
+            base[k] = bv
+            diffs[#diffs + 1] = {
+              key = k,
+              target = t,
+              base_v = bv,
+              target_v = target_v,
+              is_discrete = is_discrete_morph_param(pdef),
+            }
+          end
         end
       end
     end
+    table.sort(diffs, function(a, b) return a.key < b.key end)
     m.target_slot = slot
     m.base = base
     m.diff_keys = diffs
+    m.cursor = 1
   end
 
   local now = self.now_ms()
@@ -1092,6 +1296,7 @@ function Router:add_mapping(spec)
   self.mappings[#self.mappings + 1] = mapping
   self.pickup_state[mapping.id] = nil
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("mapping_added")
   return mapping
 end
@@ -1111,6 +1316,7 @@ function Router:replace_mapping(index, spec)
   end
   self.mappings[index] = mapping
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("mapping_updated")
   return mapping
 end
@@ -1132,6 +1338,7 @@ function Router:delete_mapping(index)
   self.mru_seq[m.id] = nil
   table.remove(self.mappings, index)
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("mapping_deleted")
   return true
 end
@@ -1144,6 +1351,7 @@ function Router:toggle_mapping(index)
     self:clear_mapping_runtime(m)
   end
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("mapping_toggled")
   return true
 end
@@ -1169,6 +1377,7 @@ function Router:add_feedback_rule(spec)
   end
   self.feedback_rules[#self.feedback_rules + 1] = rule
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("feedback_added")
   return rule
 end
@@ -1188,6 +1397,7 @@ function Router:replace_feedback_rule(index, spec)
   end
   self.feedback_rules[index] = rule
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("feedback_updated")
   return rule
 end
@@ -1199,6 +1409,7 @@ function Router:delete_feedback_rule(index)
   self:clear_feedback_runtime(rule)
   table.remove(self.feedback_rules, index)
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("feedback_deleted")
   return true
 end
@@ -1208,6 +1419,7 @@ function Router:toggle_feedback_rule(index)
   if not rule then return false end
   rule.enabled = not rule.enabled
   self.dirty = true
+  self:rebuild_lstsnc(true)
   self.on_change("feedback_toggled")
   return true
 end
@@ -1217,7 +1429,9 @@ function Router:load_profile_data(data)
   self.mappings = {}
   self.feedback_rules = {}
   self.snapshots = {}
+  self.last_sync_pool = {}
   self.snap_exclude = {}
+  self.recall_queue = nil
   self.pickup_state = {}
   self.scale_state = {}
   self.rel_base = {}
@@ -1235,6 +1449,7 @@ function Router:load_profile_data(data)
   self.mru_times = {}
   self.mru_seq = {}
   self.mru_source_norm = {}
+  self.last_snap_recall = nil
   local max_id = 0
 
   for _, raw in ipairs((data and data.mappings) or {}) do
@@ -1296,7 +1511,7 @@ function Router:load_profile_data(data)
     for idx, raw_snap in pairs(data.snapshots) do
       local si = tonumber(idx)
       if si and type(raw_snap) == "table" and type(raw_snap.values) == "table" then
-        local vals, tgts, cnt = {}, {}, 0
+        local vals, tgts, excl, cnt = {}, {}, {}, 0
         for k, v in pairs(raw_snap.values) do
           vals[k] = tonumber(v) or 0
           cnt = cnt + 1
@@ -1308,7 +1523,14 @@ function Router:load_profile_data(data)
             end
           end
         end
-        self.snapshots[si] = { values = vals, targets = tgts, count = cnt, ts = raw_snap.ts or 0 }
+        if type(raw_snap.excluded) == "table" then
+          for k, v in pairs(raw_snap.excluded) do
+            if type(k) == "string" and v == true and vals[k] ~= nil then
+              excl[k] = true
+            end
+          end
+        end
+        self.snapshots[si] = { values = vals, targets = tgts, excluded = excl, count = cnt, ts = raw_snap.ts or 0 }
       end
     end
   end
@@ -1381,18 +1603,22 @@ function Router:export_profile_data()
   end
   for si, snap in pairs(self.snapshots or {}) do
     if type(si) == "number" and si >= 1 then
-      local vals, tgts = {}, {}
+      local vals, tgts, excl = {}, {}, {}
       for k, v in pairs(snap.values or {}) do vals[k] = v end
       for k, t in pairs(snap.targets or {}) do tgts[k] = clone_target(t) end
-      out.snapshots[si] = { values = vals, targets = tgts, count = snap.count or 0, ts = snap.ts or 0 }
+      local has_excl = false
+      for k, v in pairs(snap.excluded or {}) do
+        if v == true and vals[k] ~= nil then
+          excl[k] = true
+          has_excl = true
+        end
+      end
+      local entry = { values = vals, targets = tgts, count = snap.count or 0, ts = snap.ts or 0 }
+      if has_excl then
+        entry.excluded = excl
+      end
+      out.snapshots[si] = entry
     end
-  end
-  if self.snap_exclude and next(self.snap_exclude) ~= nil then
-    local excl = {}
-    for k, v in pairs(self.snap_exclude) do
-      if v == true then excl[k] = true end
-    end
-    out.snap_exclude = excl
   end
   return out
 end
@@ -1537,15 +1763,19 @@ function Router:start_learn(on_capture, opts)
   self.on_change("learn_started")
 end
 
-function Router:start_dt2_learn(on_dt2)
+function Router:start_dt2_learn(on_dt2, opts)
   self.learn.active = true
-  self.learn.keep_active = false
+  self.learn.keep_active = (opts and opts.keep_active == true)
+  self.learn.detect_relative = false
+  self.learn.gate_learn = false
   self.learn.on_capture = nil
   self.learn.on_dt2 = on_dt2
   self.learn.audition_target = nil
   self.learn.audition_source = nil
   self.learn.rel_samples = {}
   self.learn.rel_suggestion = nil
+  self.learn.probe_event = nil
+  self.learn.probe_deadline = nil
   self.last_dt2_raw_event = nil
   self.on_change("learn_started")
 end

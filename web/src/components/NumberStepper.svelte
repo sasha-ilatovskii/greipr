@@ -248,63 +248,65 @@
     }
   }}
 >
-  <button
-    type="button"
-    class="step-btn step-dec"
-    disabled={disabled || clamped <= min}
-    aria-label="Decrease {label}"
-    onpointerdown={(e) => startStepHold(-1, e)}
-    onpointerup={stopRepeat}
-    onpointerleave={stopRepeat}
-    onpointercancel={stopRepeat}
-    oncontextmenu={(e) => e.preventDefault()}
-  >
-    −
-  </button>
+  <div class="stepper-inner">
+    <button
+      type="button"
+      class="step-btn step-dec"
+      disabled={disabled || clamped <= min}
+      aria-label="Decrease {label}"
+      onpointerdown={(e) => startStepHold(-1, e)}
+      onpointerup={stopRepeat}
+      onpointerleave={stopRepeat}
+      onpointercancel={stopRepeat}
+      oncontextmenu={(e) => e.preventDefault()}
+    >
+      −
+    </button>
 
-  <div class="stepper-center">
-    <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'up'} aria-hidden="true">▴</span>
+    <div class="stepper-center">
+      <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'up'} aria-hidden="true">▴</span>
 
-    <div class="value-stack">
-      <span class="odometer tabular" class:compact-digits={digits >= 4 || isSigned}>
-        {#if isSigned}
-          <span class="sign-char" class:dim={clamped === 0}>{signChar}</span>
-        {/if}
-        {#each digitCells as cell, i (i)}
-          <span class="digit-slot">
-            {#key cell.key}
-              <span
-                class="digit-char"
-                class:dim={cell.isLeadingZero}
-                class:roll-up={rollDir === 'up' && cell.key > 0}
-                class:roll-down={rollDir === 'down' && cell.key > 0}
-              >
-                {cell.ch}
-              </span>
-            {/key}
-          </span>
-        {/each}
-      </span>
+      <div class="value-stack">
+        <span class="odometer tabular" class:compact-digits={digits >= 4 || isSigned}>
+          {#if isSigned}
+            <span class="sign-char" class:dim={clamped === 0}>{signChar}</span>
+          {/if}
+          {#each digitCells as cell, i (i)}
+            <span class="digit-slot">
+              {#key cell.key}
+                <span
+                  class="digit-char"
+                  class:dim={cell.isLeadingZero}
+                  class:roll-up={rollDir === 'up' && cell.key > 0}
+                  class:roll-down={rollDir === 'down' && cell.key > 0}
+                >
+                  {cell.ch}
+                </span>
+              {/key}
+            </span>
+          {/each}
+        </span>
 
-      <span class="stepper-label truncate">{label}</span>
+        <span class="stepper-label truncate">{label}</span>
+      </div>
+
+      <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'down'} aria-hidden="true">▾</span>
     </div>
 
-    <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'down'} aria-hidden="true">▾</span>
+    <button
+      type="button"
+      class="step-btn step-inc"
+      disabled={disabled || clamped >= max}
+      aria-label="Increase {label}"
+      onpointerdown={(e) => startStepHold(1, e)}
+      onpointerup={stopRepeat}
+      onpointerleave={stopRepeat}
+      onpointercancel={stopRepeat}
+      oncontextmenu={(e) => e.preventDefault()}
+    >
+      +
+    </button>
   </div>
-
-  <button
-    type="button"
-    class="step-btn step-inc"
-    disabled={disabled || clamped >= max}
-    aria-label="Increase {label}"
-    onpointerdown={(e) => startStepHold(1, e)}
-    onpointerup={stopRepeat}
-    onpointerleave={stopRepeat}
-    onpointercancel={stopRepeat}
-    oncontextmenu={(e) => e.preventDefault()}
-  >
-    +
-  </button>
 </div>
 
 <style>
@@ -317,10 +319,7 @@
     border: none;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 5cqi;
-    gap: 3cqi;
+    padding: 0;
     cursor: ns-resize;
     touch-action: none;
     user-select: none;
@@ -329,6 +328,17 @@
     outline: none;
     transition: background 0.12s ease;
     min-width: 0;
+  }
+
+  .stepper-inner {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 clamp(4px, 5cqi, 20px);
+    gap: clamp(2px, 3cqi, 12px);
   }
 
   .stepper-card:not(.disabled)::after {
@@ -387,8 +397,8 @@
   }
 
   .step-btn {
-    width: clamp(28px, 19cqi, 46px);
-    height: clamp(28px, 19cqi, 46px);
+    width: clamp(24px, 19cqi, 46px);
+    height: clamp(24px, 19cqi, 46px);
     min-height: 0;
     padding: 0;
     border: none;

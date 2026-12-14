@@ -838,17 +838,6 @@ function Model:save_ctrl_draft()
   if not draft then return nil end
   local r = self.router
   local st = self.state
-  if draft.enabled ~= false and draft.snap_include ~= false and r.count_snapshot_keys then
-    local replace_idx = nil
-    if not self.ctrl_draft_is_new then
-      replace_idx = clamp_int(self.ctrl_draft_idx or st.ctrl_map_idx or 1, 1, math.max(1, #(r.mappings or {})))
-    end
-    local snap_cnt = r:count_snapshot_keys(draft, replace_idx)
-    if snap_cnt > (r.MAX_SNAP_PARAMS or 24) then
-      self:show_toast("SNAP LIMIT (" .. (r.MAX_SNAP_PARAMS or 24) .. ")")
-      return nil
-    end
-  end
   if r.learn and r.learn.active and st.ctrl_learn_side then
     r:stop_learn()
     st.ctrl_learn_side = nil
@@ -3229,22 +3218,6 @@ function Model:enc(n, d)
           self:show_toast("WATCH ALWAYS SNP")
         else
           local want = (d > 0)
-          if want and r.count_snapshot_keys then
-            local cur_m = self:ensure_ctrl_draft()
-            if cur_m then
-              local sim = r.clone_mapping_copy and r:clone_mapping_copy(cur_m) or cur_m
-              sim.snap_include = true
-              local ridx = nil
-              if not self.ctrl_draft_is_new then
-                ridx = clamp_int(self.ctrl_draft_idx or st.ctrl_map_idx or 1, 1, math.max(1, #(r.mappings or {})))
-              end
-              if r:count_snapshot_keys(sim, ridx) > (r.MAX_SNAP_PARAMS or 24) then
-                self:show_toast("SNAP LIMIT (" .. (r.MAX_SNAP_PARAMS or 24) .. ")")
-                self.on_change()
-                return
-              end
-            end
-          end
           local m = self:ensure_ctrl_draft()
           if m then
             m.snap_include = want
@@ -3377,15 +3350,6 @@ function Model:handle_short_k2()
           self:discard_ctrl_draft()
           self:show_toast("CANCELLED")
         else
-          local target_m = r.mappings[ctx.map_idx]
-          if target_m and target_m.enabled == false and target_m.snap_include ~= false and r.count_snapshot_keys then
-            local sim = r:clone_mapping_copy(target_m)
-            sim.enabled = true
-            if r:count_snapshot_keys(sim, ctx.map_idx) > (r.MAX_SNAP_PARAMS or 24) then
-              self:show_toast("SNAP LIMIT (" .. (r.MAX_SNAP_PARAMS or 24) .. ")")
-              return
-            end
-          end
           r:toggle_mapping(ctx.map_idx)
           self.on_save()
         end

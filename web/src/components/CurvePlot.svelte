@@ -156,7 +156,7 @@
   .curve-meta {
     display: flex;
     justify-content: space-between;
-    font-size: 10px;
+    font-size: 11px;
     color: var(--fg-2);
     letter-spacing: 0.06em;
   }

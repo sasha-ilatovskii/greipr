@@ -23,7 +23,7 @@ local yaml = load_local("yaml", "lib.yaml")
 
 local PROFILE_YAML_OPTS = {
   indent = 2,
-  force_map_keys = { snapshots = true, values = true, snapshot_targets = true, snap_exclude = true },
+  force_map_keys = { snapshots = true, values = true, snapshot_targets = true, excluded = true, snap_exclude = true },
   empty_seq_keys = { mappings = true, feedback_rules = true, targets = true, dests = true },
   key_order = {
     _root = { "schema", "updated_at", "mappings", "feedback_rules", "snapshots", "snap_exclude" },
@@ -41,7 +41,7 @@ local PROFILE_YAML_OPTS = {
     feedback_rules_item = { "id", "name", "enabled", "source", "dests", "dest", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
     dests_item = { "port_name", "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
     dest = { "port_name", "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
-    snapshots_entry = { "ts", "count", "values", "targets" },
+    snapshots_entry = { "ts", "count", "values", "targets", "excluded" },
   },
 }
 

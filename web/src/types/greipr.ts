@@ -131,12 +131,25 @@ export interface FeedbackRuleSnapshot extends FeedbackRule {
   dst_labels: string[];
 }
 
+export interface SnapshotSlotEntry {
+  key: string;
+  track: TrackRef;
+  parameter_id: string;
+  label: string;
+  section: string;
+  value: number;
+  formatted_val: string;
+  excluded: boolean;
+}
+
 export interface SnapshotSlotInfo {
   slot: number;
   label: string;
   filled: boolean;
   count: number;
+  active_count: number;
   ts: number;
+  entries: SnapshotSlotEntry[];
 }
 
 export interface GreiprConfig {
@@ -232,9 +245,11 @@ export interface LearnCapture {
   value?: number;
 }
 
+export type LearnMode = 'src' | 'gate' | 'dst' | 'fdbk_src' | 'fdbk_dst' | 'watch_bulk';
+
 export interface LearnState {
   active: boolean;
-  mode: 'src' | 'gate' | 'dst' | 'fdbk_src' | 'fdbk_dst' | null;
+  mode: LearnMode | null;
   probing: boolean;
   rel_suggestion: EncFmt;
 }
@@ -292,6 +307,12 @@ export interface GreiprSnapshot {
     action_id?: string;
     toast?: string;
     ok?: boolean;
+  } | null;
+  last_snap_recall?: {
+    slot: number;
+    label: string;
+    count: number;
+    seq: number;
   } | null;
   snap_param_count: number;
   max_snap_params: number;

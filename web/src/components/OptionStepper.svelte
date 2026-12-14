@@ -172,25 +172,27 @@
     }
   }}
 >
-  <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'up'} aria-hidden="true">▴</span>
+  <div class="option-inner">
+    <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'up'} aria-hidden="true">▴</span>
 
-  <div class="value-stack">
-    <span class="code-slot">
-      {#key rollKey}
-        <span
-          class="code-val tabular"
-          class:roll-up={rollDir === 'up' && rollKey > 0}
-          class:roll-down={rollDir === 'down' && rollKey > 0}
-        >
-          {currentCode}
-        </span>
-      {/key}
-    </span>
+    <div class="value-stack">
+      <span class="code-slot">
+        {#key rollKey}
+          <span
+            class="code-val tabular"
+            class:roll-up={rollDir === 'up' && rollKey > 0}
+            class:roll-down={rollDir === 'down' && rollKey > 0}
+          >
+            {currentCode}
+          </span>
+        {/key}
+      </span>
 
-    <span class="option-label truncate">{label}</span>
+      <span class="option-label truncate">{label}</span>
+    </div>
+
+    <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'down'} aria-hidden="true">▾</span>
   </div>
-
-  <span class="vert-arrow" class:lit={scrubbing && scrubDir === 'down'} aria-hidden="true">▾</span>
 </div>
 
 <style>
@@ -203,11 +205,7 @@
     border: none;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 0 6cqi;
-    gap: clamp(3px, 2.5cqi, 7px);
+    padding: 0;
     cursor: ns-resize;
     touch-action: none;
     user-select: none;
@@ -216,6 +214,18 @@
     outline: none;
     transition: background 0.12s ease;
     min-width: 0;
+  }
+
+  .option-inner {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0 clamp(6px, 6cqi, 24px);
+    gap: clamp(3px, 2.5cqi, 7px);
   }
 
   .option-card:not(.disabled)::after {

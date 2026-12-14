@@ -317,7 +317,8 @@ function M.create(host)
     end
   end
 
-  local router = router_mod.new({
+  local router
+  router = router_mod.new({
     dt2_params = dt2_params,
     midi_core = midi_core,
     sysex = sysex,
@@ -358,6 +359,13 @@ function M.create(host)
       elseif reason == "learn_stopped" or reason == "learn_captured" then
         if not router or not router.learn or not router.learn.active then
           learn_mode = nil
+        end
+      elseif reason == "snapshot_recalled" then
+        if router then
+          router.mru_slots = {}
+          router.mru_times = {}
+          router.mru_seq = {}
+          router.mru_source_norm = {}
         end
       end
       if host.on_change then
@@ -408,6 +416,7 @@ function M.create(host)
     router:check_timeouts()
     router:tick_attractors()
     router:flush_pending_morph()
+    router:flush_pending_recall()
   end
 
   -- ---------------------------------------------------------------------------
@@ -807,17 +816,77 @@ function M.create(host)
       }
     end
 
+    -- Helper to parse snapshot state key into (track, parameter_id)
+    local function parse_snap_key(key)
+      if type(key) ~= "string" then return nil, nil end
+      local trk_s, pid = string.match(key, "^([^:]+):(.+)$")
+      if not trk_s or not pid then return nil, nil end
+      local up = string.upper(trk_s)
+      if up == "FX" then return "fx", pid end
+      if up == "AUTO" then return "auto", pid end
+      if up == "CUR" or up == "CURRENT" then return "current", pid end
+      return tonumber(trk_s), pid
+    end
+
+    local function snap_track_order(trk)
+      if trk == "fx" then return 0 end
+      if type(trk) == "number" then return trk end
+      if trk == "auto" then return 17 end
+      if trk == "current" then return 18 end
+      return 99
+    end
+
     -- Snapshots (0 = LS, 1..4 = S1..S4)
     local snaps_out = as_array({})
     for slot = 0, 4 do
       local s = router.snapshots and router.snapshots[slot] or nil
-      local cnt = (s and s.count) or 0
+      local excl = (slot >= 1 and s and s.excluded) or nil
+      local entries = as_array({})
+      local active_cnt = 0
+      if s and type(s.values) == "table" then
+        for k, raw_v in pairs(s.values) do
+          local t = s.targets and s.targets[k] or nil
+          local trk, pid
+          if t then
+            trk, pid = t.track, t.parameter_id
+          else
+            trk, pid = parse_snap_key(k)
+          end
+          local p = pid and dt2_params.BY_ID[pid] or nil
+          local fmt_v = p and dt2_params.format_short(p, raw_v) or tostring(raw_v)
+          local is_excl = (excl ~= nil and excl[k] == true)
+          if not is_excl then active_cnt = active_cnt + 1 end
+          local lbl = t and format_target_short(t)
+            or (trk and pid and format_target_short({ track = trk, parameter_id = pid }))
+            or tostring(k)
+          entries[#entries + 1] = {
+            key = k,
+            track = trk or 1,
+            parameter_id = pid or tostring(k),
+            label = lbl,
+            section = (p and p.section) or "",
+            value = raw_v,
+            formatted_val = fmt_v,
+            excluded = is_excl,
+            _ord = snap_track_order(trk),
+          }
+        end
+        table.sort(entries, function(a, b)
+          if a._ord ~= b._ord then return a._ord < b._ord end
+          if a.section ~= b.section then return a.section < b.section end
+          return a.parameter_id < b.parameter_id
+        end)
+        for i = 1, #entries do entries[i]._ord = nil end
+      end
+      local cnt = #entries
       snaps_out[slot + 1] = {
         slot = slot,
         label = (slot == 0) and "LS" or ("S" .. tostring(slot)),
         filled = (s ~= nil and cnt > 0),
         count = cnt,
+        active_count = active_cnt,
         ts = (s and s.ts) or 0,
+        entries = entries,
       }
     end
 
@@ -931,6 +1000,7 @@ function M.create(host)
       last_routed_mapping_id = router.last_routed_mapping_id,
       last_meta_seq = router.last_meta_seq or 0,
       last_meta_event = router.last_meta_event,
+      last_snap_recall = router.last_snap_recall,
       snap_param_count = router:count_snapshot_keys(),
       max_snap_params = router_mod.MAX_SNAP_PARAMS or 24,
       snap_params = snap_params,
@@ -973,6 +1043,20 @@ function M.create(host)
 
   function api.clear_snapshot(slot)
     router:clear_snapshot(tonumber(slot) or 1)
+  end
+
+  function api.set_snapshot_key_excluded(slot, key, excluded)
+    local ok, reason = router:set_snapshot_key_excluded(tonumber(slot) or 1, key, excluded == true)
+    return encode_json({ ok = ok == true, reason = reason or "" })
+  end
+
+  function api.toggle_snapshot_key_excluded(slot, key)
+    local ok, reason = router:toggle_snapshot_key_excluded(tonumber(slot) or 1, key)
+    return encode_json({ ok = ok == true, reason = reason or "" })
+  end
+
+  function api.remove_snapshot_key(slot, key)
+    return router:remove_snapshot_key(tonumber(slot) or 1, key) == true
   end
 
   function api.set_snap_excluded(key, excluded)
@@ -1058,19 +1142,41 @@ function M.create(host)
   -- Commands: Mappings (CTRL)
   -- ---------------------------------------------------------------------------
 
+  local function sync_missing_from_pool(targets)
+    if not targets or not router.sync_targets then return end
+    local pool = router.last_sync_pool
+    if not pool or next(pool) == nil then return end
+    local missing = {}
+    for _, t in ipairs(targets) do
+      if t and t.parameter_id and not meta_engine.is_meta_target(t) and not meta_engine.is_sys_source(t) then
+        local k = router:state_key(t)
+        if k and pool[k] == nil then
+          missing[#missing + 1] = t
+        end
+      end
+    end
+    if #missing > 0 then
+      router:sync_targets(missing, { silent = true })
+    end
+  end
+
   function api.add_mapping_json(spec_json)
     local spec = decode_json(spec_json)
     local m = router:add_mapping(spec or {})
-    local excluded = router:enforce_snap_limit_for(m, #router.mappings)
-    return encode_json({ mapping = m, auto_excluded = as_array(excluded) })
+    if m and m.enabled ~= false then
+      sync_missing_from_pool(m.targets)
+    end
+    return encode_json({ mapping = m, auto_excluded = as_array({}) })
   end
 
   function api.replace_mapping_json(index0, spec_json)
     local spec = decode_json(spec_json)
     local idx1 = (tonumber(index0) or 0) + 1
     local m = router:replace_mapping(idx1, spec or {})
-    local excluded = router:enforce_snap_limit_for(m, idx1)
-    return encode_json({ mapping = m, auto_excluded = as_array(excluded) })
+    if m and m.enabled ~= false then
+      sync_missing_from_pool(m.targets)
+    end
+    return encode_json({ mapping = m, auto_excluded = as_array({}) })
   end
 
   function api.delete_mapping(index0)
@@ -1113,6 +1219,9 @@ function M.create(host)
       copy.name = string.upper(copy.name or "MAP") .. " COPY"
     end
     local added = router:add_mapping(copy)
+    if added and added.enabled ~= false then
+      sync_missing_from_pool(added.targets)
+    end
     return encode_json(added)
   end
 
@@ -1160,12 +1269,18 @@ function M.create(host)
   function api.add_feedback_json(spec_json)
     local spec = decode_json(spec_json)
     local r = router:add_feedback_rule(spec or {})
+    if r and r.enabled ~= false and r.source and not meta_engine.is_sys_source(r.source) then
+      sync_missing_from_pool({ r.source })
+    end
     return encode_json(r)
   end
 
   function api.replace_feedback_json(index0, spec_json)
     local spec = decode_json(spec_json)
     local r = router:replace_feedback_rule((tonumber(index0) or 0) + 1, spec or {})
+    if r and r.enabled ~= false and r.source and not meta_engine.is_sys_source(r.source) then
+      sync_missing_from_pool({ r.source })
+    end
     return encode_json(r)
   end
 
@@ -1272,6 +1387,18 @@ function M.create(host)
           host.on_learn_capture(encode_json(payload))
         end
       end)
+    elseif mode == "watch_bulk" then
+      router:start_dt2_learn(function(learned)
+        if host.on_learn_capture then
+          local payload = {
+            kind = "dst",
+            track = learned.track,
+            parameter_id = learned.parameter_id,
+            value = learned.value,
+          }
+          host.on_learn_capture(encode_json(payload))
+        end
+      end, { keep_active = true })
     end
   end
 
@@ -1301,6 +1428,13 @@ function M.create(host)
     data.mappings = as_array(data.mappings or {})
     data.feedback_rules = as_array(data.feedback_rules or {})
     data.snapshots = as_object(data.snapshots or {})
+    for _, s in pairs(data.snapshots) do
+      if type(s) == "table" then
+        if type(s.values) == "table" then s.values = as_object(s.values) end
+        if type(s.targets) == "table" then s.targets = as_object(s.targets) end
+        if type(s.excluded) == "table" then s.excluded = as_object(s.excluded) end
+      end
+    end
     if data.snap_exclude then
       data.snap_exclude = as_object(data.snap_exclude)
     end
@@ -1347,6 +1481,13 @@ function M.create(host)
     res.mappings = as_array(res.mappings or {})
     res.feedback_rules = as_array(res.feedback_rules or {})
     res.snapshots = as_object(res.snapshots or {})
+    for _, s in pairs(res.snapshots) do
+      if type(s) == "table" then
+        if type(s.values) == "table" then s.values = as_object(s.values) end
+        if type(s.targets) == "table" then s.targets = as_object(s.targets) end
+        if type(s.excluded) == "table" then s.excluded = as_object(s.excluded) end
+      end
+    end
     if type(res.snap_exclude) == "table" then
       res.snap_exclude = as_object(res.snap_exclude)
     end

@@ -22,6 +22,7 @@ import type {
   GreiprConfig,
   GreiprSnapshot,
   LearnCapture,
+  LearnMode,
   Mapping,
   ProfileData,
   ValidationReport,
@@ -200,6 +201,26 @@ export class GreiprWasmEngine {
     this.api.clear_snapshot(slot);
   }
 
+  setSnapshotKeyExcluded(
+    slot: number,
+    key: string,
+    excluded: boolean,
+  ): { ok: boolean; reason: string } {
+    return JSON.parse(
+      this.api.set_snapshot_key_excluded(slot, key, excluded) as string,
+    ) as { ok: boolean; reason: string };
+  }
+
+  toggleSnapshotKeyExcluded(slot: number, key: string): { ok: boolean; reason: string } {
+    return JSON.parse(
+      this.api.toggle_snapshot_key_excluded(slot, key) as string,
+    ) as { ok: boolean; reason: string };
+  }
+
+  removeSnapshotKey(slot: number, key: string): boolean {
+    return Boolean(this.api.remove_snapshot_key(slot, key));
+  }
+
   setSnapExcluded(key: string, excluded: boolean): { ok: boolean; reason: string } {
     return JSON.parse(this.api.set_snap_excluded(key, excluded) as string) as {
       ok: boolean;
@@ -323,7 +344,7 @@ export class GreiprWasmEngine {
   }
 
   // MIDI Learn
-  startLearn(mode: 'src' | 'gate' | 'dst' | 'fdbk_src' | 'fdbk_dst'): void {
+  startLearn(mode: LearnMode): void {
     this.api.start_learn(mode);
   }
 

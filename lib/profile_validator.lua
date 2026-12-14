@@ -214,9 +214,7 @@ function M.validate(data, deps)
     end
   end
 
-  if snap_count > max_snap then
-    err(string.format("Snapshot parameter limit exceeded (%d/%d); set snap_include=false on extra mappings", snap_count, max_snap))
-  end
+  -- Global snapshot parameter cap was removed (recall/morph use batched TX).
 
   local fdbks = type(data.feedback_rules) == "table" and data.feedback_rules or {}
   for i, rule in ipairs(fdbks) do

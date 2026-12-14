@@ -355,9 +355,9 @@
   }
 
   .profiles-btn-title {
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 700;
-    letter-spacing: 0.14em;
+    letter-spacing: 0.12em;
     color: var(--fg-2);
     line-height: 1.1;
   }
@@ -394,7 +394,7 @@
       padding: 4px 12px;
     }
     .profiles-btn-title {
-      font-size: 9px;
+      font-size: 10.5px;
     }
     .profiles-btn-sub {
       font-size: clamp(13px, 3.5vw, 15px);
@@ -479,7 +479,7 @@
     background: var(--accent-red);
     color: #fff;
     border-radius: 999px;
-    font-size: 9px;
+    font-size: 11px;
     padding: 1px 5px;
     font-weight: 800;
   }
@@ -492,7 +492,8 @@
   }
 
   .body-stage {
-    --tab-grad-dir: 180deg;
+    --tab-core-shape: ellipse 24% 18% at 50% 100%;
+    --tab-bloom-shape: ellipse 44% 72% at 50% 100%;
     --tab-glow-hidden: translateY(65%);
     position: relative;
     flex: 1;
@@ -568,15 +569,26 @@
   }
 
   .bottom-btn.tab-cntr::before {
-    background: linear-gradient(
-      var(--tab-grad-dir),
-      rgba(30, 105, 246, 0) 0%,
-      rgba(30, 105, 246, 0.1) 20%,
-      rgba(30, 105, 246, 0.28) 48%,
-      rgba(30, 105, 246, 0.56) 74%,
-      rgba(30, 105, 246, 0.86) 92%,
-      rgba(30, 105, 246, 1) 100%
-    );
+    background:
+      radial-gradient(
+        var(--tab-core-shape),
+        rgba(145, 192, 255, 0.92) 0%,
+        rgba(62, 130, 252, 0.62) 38%,
+        rgba(30, 105, 246, 0.18) 72%,
+        rgba(30, 105, 246, 0) 100%
+      ),
+      radial-gradient(
+        var(--tab-bloom-shape),
+        rgba(54, 124, 252, 0.92) 0%,
+        rgba(30, 105, 246, 0.78) 14%,
+        rgba(30, 105, 246, 0.58) 28%,
+        rgba(26, 94, 228, 0.39) 43%,
+        rgba(20, 78, 198, 0.23) 58%,
+        rgba(14, 58, 158, 0.11) 73%,
+        rgba(10, 42, 118, 0.04) 86%,
+        rgba(6, 26, 78, 0.01) 94%,
+        rgba(30, 105, 246, 0) 100%
+      );
   }
 
   .bottom-btn.tab-fdbk {
@@ -584,15 +596,26 @@
   }
 
   .bottom-btn.tab-fdbk::before {
-    background: linear-gradient(
-      var(--tab-grad-dir),
-      rgba(255, 75, 0, 0) 0%,
-      rgba(255, 75, 0, 0.08) 20%,
-      rgba(255, 75, 0, 0.24) 48%,
-      rgba(255, 75, 0, 0.5) 74%,
-      rgba(255, 75, 0, 0.82) 92%,
-      rgba(255, 75, 0, 1) 100%
-    );
+    background:
+      radial-gradient(
+        var(--tab-core-shape),
+        rgba(255, 168, 96, 0.92) 0%,
+        rgba(255, 102, 28, 0.6) 38%,
+        rgba(255, 75, 0, 0.16) 72%,
+        rgba(255, 75, 0, 0) 100%
+      ),
+      radial-gradient(
+        var(--tab-bloom-shape),
+        rgba(255, 92, 20, 0.9) 0%,
+        rgba(255, 75, 0, 0.76) 14%,
+        rgba(248, 68, 0, 0.56) 28%,
+        rgba(230, 58, 0, 0.37) 43%,
+        rgba(196, 46, 0, 0.21) 58%,
+        rgba(154, 34, 0, 0.1) 73%,
+        rgba(112, 24, 0, 0.038) 86%,
+        rgba(72, 16, 0, 0.01) 94%,
+        rgba(255, 75, 0, 0) 100%
+      );
   }
 
   .bottom-btn.tab-live {
@@ -600,15 +623,26 @@
   }
 
   .bottom-btn.tab-live::before {
-    background: linear-gradient(
-      var(--tab-grad-dir),
-      rgba(192, 254, 4, 0) 0%,
-      rgba(192, 254, 4, 0.05) 22%,
-      rgba(192, 254, 4, 0.16) 50%,
-      rgba(192, 254, 4, 0.36) 76%,
-      rgba(192, 254, 4, 0.68) 93%,
-      rgba(192, 254, 4, 0.94) 100%
-    );
+    background:
+      radial-gradient(
+        var(--tab-core-shape),
+        rgba(232, 255, 140, 0.88) 0%,
+        rgba(198, 254, 42, 0.52) 38%,
+        rgba(192, 254, 4, 0.14) 72%,
+        rgba(192, 254, 4, 0) 100%
+      ),
+      radial-gradient(
+        var(--tab-bloom-shape),
+        rgba(198, 254, 28, 0.84) 0%,
+        rgba(192, 254, 4, 0.66) 14%,
+        rgba(176, 236, 4, 0.46) 28%,
+        rgba(154, 208, 4, 0.29) 43%,
+        rgba(126, 172, 4, 0.16) 58%,
+        rgba(96, 134, 4, 0.075) 73%,
+        rgba(68, 96, 4, 0.028) 86%,
+        rgba(44, 64, 2, 0.008) 94%,
+        rgba(192, 254, 4, 0) 100%
+      );
   }
 
   .bottom-btn:hover:not(:disabled) {
@@ -637,7 +671,8 @@
 
   @media (orientation: landscape) {
     .body-stage {
-      --tab-grad-dir: 270deg;
+      --tab-core-shape: ellipse 18% 24% at 0% 50%;
+      --tab-bloom-shape: ellipse 72% 44% at 0% 50%;
       --tab-glow-hidden: translateX(-65%);
       flex-direction: row;
       gap: 0;
@@ -682,7 +717,7 @@
     right: 0;
     bottom: 0;
     z-index: 20;
-    width: 100%;
+    width: auto;
     height: calc(var(--bottombar-h) + env(safe-area-inset-bottom, 0px));
     min-height: var(--bottombar-h);
     padding: 0 18px env(safe-area-inset-bottom, 0px);
@@ -698,6 +733,12 @@
     font-weight: 800;
     letter-spacing: 0.06em;
     cursor: pointer;
+  }
+
+  @media (orientation: landscape) {
+    .toast-overlay {
+      left: calc(var(--bottombar-h) + env(safe-area-inset-left, 0px));
+    }
   }
 
   .toast-overlay:hover {

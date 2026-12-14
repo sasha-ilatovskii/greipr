@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import ScrollArea from '@/components/ScrollArea.svelte';
 
   interface Props {
     title: string;
@@ -123,8 +124,9 @@
   });
 </script>
 
-<div class="ortho-wrap">
-  <div class="ortho-inner">
+<ScrollArea class="ortho-scroll">
+  <div class="ortho-wrap">
+    <div class="ortho-inner">
     <div class="ortho-head">
       <div>
         <div class="ortho-title">{title}</div>
@@ -205,17 +207,22 @@
       </button>
     </div>
   </div>
-</div>
+  </div>
+</ScrollArea>
 
 <style>
-  .ortho-wrap {
+  :global(.ortho-scroll) {
     width: 100%;
     height: 100%;
+  }
+
+  .ortho-wrap {
+    flex: 1 0 auto;
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 12px;
-    overflow-y: auto;
   }
 
   .ortho-inner {

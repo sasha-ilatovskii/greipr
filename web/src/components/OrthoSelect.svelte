@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import ScrollArea from '@/components/ScrollArea.svelte';
   import type { SelectOption } from '@/state/greiprStore.svelte';
 
   interface Props {
@@ -31,26 +32,28 @@
 </script>
 
 <div class="select-stage" role="dialog" aria-modal="true" aria-label={title}>
-  <div class="select-list scroll-y" role="listbox" aria-label={title}>
-    {#each options as opt (opt.value)}
-      {@const isSelected = opt.value === value}
-      <button
-        type="button"
-        class="select-item"
-        class:selected={isSelected}
-        role="option"
-        aria-selected={isSelected}
-        onclick={() => onSelect(opt.value)}
-      >
-        <span class="opt-code tabular">{opt.code}</span>
-        <span class="opt-label truncate">{opt.label}</span>
-      </button>
-    {/each}
+  <ScrollArea>
+    <div class="select-list" role="listbox" aria-label={title}>
+      {#each options as opt (opt.value)}
+        {@const isSelected = opt.value === value}
+        <button
+          type="button"
+          class="select-item"
+          class:selected={isSelected}
+          role="option"
+          aria-selected={isSelected}
+          onclick={() => onSelect(opt.value)}
+        >
+          <span class="opt-code tabular">{opt.code}</span>
+          <span class="opt-label truncate">{opt.label}</span>
+        </button>
+      {/each}
 
-    <button type="button" class="select-item select-back" onclick={onCancel}>
-      <span class="back-label">← BACK</span>
-    </button>
-  </div>
+      <button type="button" class="select-item select-back" onclick={onCancel}>
+        <span class="back-label">← BACK</span>
+      </button>
+    </div>
+  </ScrollArea>
 </div>
 
 <style>
@@ -65,8 +68,7 @@
   }
 
   .select-list {
-    flex: 1 1 auto;
-    min-height: 0;
+    flex: 1 0 auto;
     display: flex;
     flex-direction: column;
     gap: 1px;

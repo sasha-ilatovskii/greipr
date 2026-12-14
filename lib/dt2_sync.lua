@@ -329,6 +329,9 @@ function M.check_timeouts(r)
   if r.flush_pending_morph then
     r:flush_pending_morph(now)
   end
+  if r.flush_pending_recall then
+    r:flush_pending_recall(now)
+  end
   if r.pending_pc_sync_at and now >= r.pending_pc_sync_at then
     r.pending_pc_sync_at = nil
     r.last_pc_sync_at = now
@@ -486,7 +489,6 @@ function M.get_sysex_stream_spec(r, family, dump_type, slot)
 
   local pending = r.pending_sync
   local track_hint = (dump_type == r.sx.KIT_TRACK_SOUND_RESPONSE) and ((slot or 0) + 1) or nil
-  local needed = nil
   if pending then
     if pending.kind == "dump" then
       if dump_type ~= pending.expected_type or (pending.expected_slot ~= nil and slot ~= pending.expected_slot) then
@@ -495,7 +497,6 @@ function M.get_sysex_stream_spec(r, family, dump_type, slot)
       if pending.stream_spec then
         return pending.stream_spec
       end
-      needed = pending.needed_keys
     elseif pending.kind == "active" then
       if dump_type ~= r.sx.KIT_TRACK_SOUND_RESPONSE or not track_hint or not pending.pending_tracks[track_hint] then
         return false
@@ -504,13 +505,12 @@ function M.get_sysex_stream_spec(r, family, dump_type, slot)
       if pending.stream_specs[track_hint] then
         return pending.stream_specs[track_hint]
       end
-      needed = pending.needed_keys
     end
-  elseif (#r.mappings > 0 or #(r.feedback_rules or {}) > 0) then
-    needed = M.collect_sync_targets(r).needed_keys
   end
 
-  local spec = r.sx.build_watch_map(dump_type, r.dt2.PARAMETERS, needed, track_hint)
+  -- Always capture all known parameters from incoming dumps into the sparse watch map
+  -- so `last_sync_pool` can instantaneously supply values when new mappings are added later.
+  local spec = r.sx.build_watch_map(dump_type, r.dt2.PARAMETERS, nil, track_hint)
   if pending then
     if pending.kind == "dump" then
       pending.stream_spec = spec
@@ -598,9 +598,11 @@ function M.handle_sysex(r, frame)
   if not needed and (#r.mappings > 0 or #(r.feedback_rules or {}) > 0) then
     needed = M.collect_sync_targets(r).needed_keys
   end
+  local filter_needed = (needed ~= nil and next(needed) ~= nil)
 
   local extract_params = frame.params or r.dt2.PARAMETERS
-  local values, err = r.sx.extract_values_from_frame(frame, extract_params, needed)
+  -- Extract ALL known parameters from this dump so `last_sync_pool` caches the full frame
+  local values, err = r.sx.extract_values_from_frame(frame, extract_params, nil)
   if not values then
     if not pending then
       return
@@ -615,24 +617,41 @@ function M.handle_sysex(r, frame)
   local count = 0
   local active_prefix = r.active_track and (tostring(r.active_track) .. ":") or nil
   local out_auto = is_output_ch_auto(r)
-  for key, val in pairs(values) do
-    r:set_param_state(key, val, true)
-    if out_auto and active_prefix and is_track_sound and key:sub(1, #active_prefix) == active_prefix then
-      local pid = key:sub(#active_prefix + 1)
-      if pid ~= "" then
-        r:set_param_state("AUTO:" .. pid, val, true)
-      end
-    end
-    count = count + 1
+  local is_track_poll = (pending and pending.track_poll == true)
+  local is_merge_only = (pending and pending.merge_lstsnc == true)
+  local update_pool = (not is_track_poll) and (is_pat_kit or is_merge_only or not (pending and pending.silent))
+  local pool = nil
+  if update_pool then
+    r.last_sync_pool = r.last_sync_pool or {}
+    pool = r.last_sync_pool
   end
-  if pending and pending.merge_lstsnc and r.snapshots and r.snapshots[0] and r.snapshots[0].values then
-    local ls = r.snapshots[0]
-    for key, val in pairs(values) do
-      if ls.values[key] == nil then
-        ls.values[key] = r.mc.clamp(r.mc.round(val), 0, 127)
-        ls.count = (ls.count or 0) + 1
+
+  for key, val in pairs(values) do
+    local clamped = r.mc.clamp(r.mc.round(val), 0, 127)
+    if pool then
+      if (not is_merge_only) or pool[key] == nil then
+        pool[key] = clamped
+      end
+      if out_auto and active_prefix and is_track_sound and key:sub(1, #active_prefix) == active_prefix then
+        local pid = key:sub(#active_prefix + 1)
+        if pid ~= "" and ((not is_merge_only) or pool["AUTO:" .. pid] == nil) then
+          pool["AUTO:" .. pid] = clamped
+        end
       end
     end
+    if (not filter_needed) or needed[key] then
+      r:set_param_state(key, val, true)
+      if out_auto and active_prefix and is_track_sound and key:sub(1, #active_prefix) == active_prefix then
+        local pid = key:sub(#active_prefix + 1)
+        if pid ~= "" then
+          r:set_param_state("AUTO:" .. pid, val, true)
+        end
+      end
+      count = count + 1
+    end
+  end
+  if is_merge_only and r.snapshots and r.snapshots[0] then
+    r:rebuild_lstsnc(true, false)
   end
 
   local at_changed = false
@@ -650,8 +669,8 @@ function M.handle_sysex(r, frame)
     end
   end
 
-  if is_pat_kit then
-    r:capture_snapshot(0, true, true)
+  if is_pat_kit and not is_merge_only then
+    r:rebuild_lstsnc(true, true)
   end
 
   if r.sync_stats then
@@ -774,7 +793,7 @@ function M.handle_sysex(r, frame)
     r.last_sync_status = string.format("%s (%d)", r.sx.format_slot(frame.slot), total_count)
   end
   if not is_pat_kit and not (pending and pending.silent) then
-    r:capture_snapshot(0, false, false)
+    r:rebuild_lstsnc(false, true)
   end
   if r.boot_check_pending then
     r.boot_check_pending = false
@@ -988,19 +1007,24 @@ function M.request_snapshot(r, slot, opts)
   local now = r.now_ms()
   r.sync_queue = r.sync_queue or {}
   if r.pending_sync ~= nil or not sync_gap_ready(r, now) then
-    if r.pending_sync and r.pending_sync.track_poll then
-      r.pending_sync.superseded = true
+    if r.pending_sync and r.pending_sync.silent and r.pending_sync.merge_lstsnc and not r.pending_sync.rx_started_at then
+      -- Explicit SYNC supersedes an unanswered background merge_lstsnc request
+      r.pending_sync = nil
+    else
+      if r.pending_sync and r.pending_sync.track_poll then
+        r.pending_sync.superseded = true
+      end
+      r.sync_queue.track_change = nil
+      r.active_track_syncing = nil
+      r.sync_queue.snapshot = {
+        slot = slot,
+        opts = opts,
+        run_at = math.max(now, (r.last_sync_done_at or 0) + INTER_DUMP_GAP_MS),
+      }
+      r.last_sync_status = "Syncing..."
+      r.on_change("sync_requested")
+      return
     end
-    r.sync_queue.track_change = nil
-    r.active_track_syncing = nil
-    r.sync_queue.snapshot = {
-      slot = slot,
-      opts = opts,
-      run_at = math.max(now, (r.last_sync_done_at or 0) + INTER_DUMP_GAP_MS),
-    }
-    r.last_sync_status = "Syncing..."
-    r.on_change("sync_requested")
-    return
   end
   r.sync_queue.snapshot = nil
   r.sync_queue.track_change = nil
@@ -1031,6 +1055,8 @@ function M.request_snapshot(r, slot, opts)
 
   r.sync_flash_until = 0
   r.sync_flash_ok = nil
+  -- Fresh explicit/PC sync resets the ephemeral dump pool so stale data from previous patterns is not retained
+  r.last_sync_pool = {}
 
   if not force_full and mode == "active" then
     local tracks = info.sound_tracks

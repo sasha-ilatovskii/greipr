@@ -13,6 +13,7 @@ import type {
   GreiprConfig,
   GreiprSnapshot,
   LearnCapture,
+  LearnMode,
   Mapping,
   MidiPortSlot,
   ProfileData,
@@ -174,6 +175,7 @@ class GreiprAppStore {
             reason === 'feedback_toggled' ||
             reason === 'snapshot_captured' ||
             reason === 'snapshot_cleared' ||
+            reason === 'snapshot_updated' ||
             reason === 'snap_exclude_changed' ||
             reason === 'config_applied' ||
             reason === 'profile_loaded'
@@ -306,7 +308,12 @@ class GreiprAppStore {
     // Surface meta action toasts from hardware controllers
     if (snap.last_meta_seq > this.lastMetaSeq) {
       this.lastMetaSeq = snap.last_meta_seq;
-      if (snap.last_meta_event?.toast) {
+      const onLiveSnapLoad =
+        snap.last_meta_event?.action_id === 'meta.snap_load' &&
+        snap.last_meta_event.ok !== false &&
+        this.activeTab === 'LIVE' &&
+        !this.settingsOpen;
+      if (snap.last_meta_event?.toast && !onLiveSnapLoad) {
         this.showToast(
           snap.last_meta_event.toast,
           snap.last_meta_event.ok === false ? 'warn' : 'ok',
@@ -545,10 +552,8 @@ class GreiprAppStore {
     if (!this.engine) return;
     const count = this.engine.recallSnapshot(slot);
     this.refreshSnapshotNow();
-    const label = slot === 0 ? 'LS' : `S${slot}`;
-    if (count > 0) {
-      this.showToast(`LOAD ${label} (${count})`, 'ok');
-    } else {
+    if (count <= 0) {
+      const label = slot === 0 ? 'LS' : `S${slot}`;
       this.showToast(`${label} empty`, 'warn');
     }
   }
@@ -573,15 +578,34 @@ class GreiprAppStore {
     this.showToast(`CLEARED S${slot}`, 'info');
   }
 
+  toggleSnapshotKeyExcluded(slot: number, key: string): boolean {
+    if (!this.engine || slot < 1 || slot > 4) return false;
+    const res = this.engine.toggleSnapshotKeyExcluded(slot, key);
+    this.refreshSnapshotNow();
+    if (res.ok) this.scheduleSave();
+    return res.ok;
+  }
+
+  setSnapshotKeyExcluded(slot: number, key: string, excluded: boolean): boolean {
+    if (!this.engine || slot < 1 || slot > 4) return false;
+    const res = this.engine.setSnapshotKeyExcluded(slot, key, excluded);
+    this.refreshSnapshotNow();
+    if (res.ok) this.scheduleSave();
+    return res.ok;
+  }
+
+  removeSnapshotKey(slot: number, key: string): boolean {
+    if (!this.engine || slot < 1 || slot > 4) return false;
+    const ok = this.engine.removeSnapshotKey(slot, key);
+    this.refreshSnapshotNow();
+    if (ok) this.scheduleSave();
+    return ok;
+  }
+
   toggleSnapExcluded(key: string): boolean {
     if (!this.engine) return false;
     const res = this.engine.toggleSnapExcluded(key);
     this.refreshSnapshotNow();
-    if (!res.ok && res.reason === 'limit') {
-      const limit = this.snapshot?.max_snap_params ?? 24;
-      this.showToast(`Snapshot limit full (${limit}/${limit}) — exclude another param first`, 'warn', 3500);
-      return false;
-    }
     this.scheduleSave();
     return res.ok;
   }
@@ -831,7 +855,7 @@ class GreiprAppStore {
   // ---------------------------------------------------------------------------
 
   startLearn(
-    mode: 'src' | 'gate' | 'dst' | 'fdbk_src' | 'fdbk_dst',
+    mode: LearnMode,
     handler: (cap: LearnCapture) => void,
   ): void {
     this.learnHandler = handler;

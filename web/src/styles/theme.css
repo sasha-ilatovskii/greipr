@@ -1,31 +1,7 @@
 @font-face {
-  font-family: 'Feature Mono';
-  src: url('../assets/fonts/FeatureMono-Regular.ttf') format('truetype');
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Feature Mono';
-  src: url('../assets/fonts/FeatureMono-Medium.ttf') format('truetype');
-  font-weight: 500 600;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Feature Mono';
-  src: url('../assets/fonts/FeatureMono-Bold.ttf') format('truetype');
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Feature Mono';
-  src: url('../assets/fonts/FeatureMono-Black.ttf') format('truetype');
-  font-weight: 800 900;
+  font-family: 'Departure Mono';
+  src: url('../assets/fonts/DepartureMono-Regular.woff2') format('woff2');
+  font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
@@ -90,8 +66,8 @@
   --section-tint: rgba(255, 255, 255, 0.08);
   --section-border: var(--border-strong);
 
-  --font-mono: 'Feature Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  --font-sans: 'Feature Mono', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Departure Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-sans: 'Departure Mono', -apple-system, BlinkMacSystemFont, sans-serif;
 
   --radius-xs: 2px;
   --radius-sm: 4px;
@@ -123,6 +99,7 @@ body,
   background: var(--bg-0);
   color: var(--fg-0);
   font-family: var(--font-mono);
+  font-synthesis-weight: none;
   font-size: 13px;
   line-height: 1.4;
   overflow: hidden;
@@ -258,7 +235,7 @@ select:focus {
   gap: 4px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -328,7 +305,7 @@ select:focus {
 }
 
 .section-label {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -338,20 +315,14 @@ select:focus {
 .scroll-y {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--border-mid);
-  border-radius: 3px;
+.scroll-y::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 @keyframes pulseAmber {
