@@ -158,13 +158,13 @@
   }
 
   .sheet-title {
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
   }
 
   .sheet-sub {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
   }
 
@@ -188,11 +188,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .na-box {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
     padding: 8px 0;
   }

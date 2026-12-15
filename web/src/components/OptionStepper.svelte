@@ -197,6 +197,9 @@
 
 <style>
   .option-card {
+    --val-size: clamp(calc(var(--px) * 12), 13cqi, calc(var(--px) * 23));
+    --lbl-size: calc(var(--val-size) * 0.5);
+    --stack-gap: calc(var(--val-size) * 0.25);
     position: relative;
     width: 100%;
     aspect-ratio: 2 / 1;
@@ -225,7 +228,7 @@
     align-items: center;
     justify-content: center;
     padding: 0 clamp(6px, 6cqi, 24px);
-    gap: clamp(3px, 2.5cqi, 7px);
+    gap: var(--stack-gap);
   }
 
   .option-card:not(.disabled)::after {
@@ -275,16 +278,15 @@
 
   .value-stack {
     max-width: 100%;
-    min-height: clamp(28px, 19cqi, 46px);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 1px;
+    gap: var(--stack-gap);
   }
 
   .vert-arrow {
-    font-size: clamp(18px, 13.5cqi, 34px);
+    font-size: clamp(calc(var(--px) * 9), 10.5cqi, calc(var(--px) * 18));
     line-height: 0.72;
     color: #646464;
     opacity: 0.8;
@@ -306,7 +308,7 @@
     align-items: center;
     justify-content: center;
     height: 1em;
-    font-size: clamp(16px, 14.5cqi, 34px);
+    font-size: var(--val-size);
     overflow: hidden;
     max-width: 100%;
   }
@@ -314,7 +316,8 @@
   .code-val {
     display: inline-block;
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.143em;
+    padding-inline-start: 0.143em;
     line-height: 1;
     color: var(--fg-0);
     will-change: transform, opacity;
@@ -330,9 +333,10 @@
 
   .option-label {
     max-width: 100%;
-    font-size: clamp(8px, 4.6cqi, 11px);
-    font-weight: 800;
-    letter-spacing: 0.12em;
+    font-size: var(--lbl-size);
+    font-weight: 700;
+    letter-spacing: 0.071em;
+    padding-inline-start: 0.071em;
     color: var(--fg-2);
     text-transform: uppercase;
     line-height: 1;

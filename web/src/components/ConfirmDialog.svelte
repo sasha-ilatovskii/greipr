@@ -73,14 +73,14 @@
   }
 
   .modal-title {
-    font-size: 14px;
+    font-size: var(--text-md);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
   }
 
   .modal-msg {
-    font-size: 12px;
+    font-size: var(--text-sm);
     color: var(--fg-1);
     line-height: 1.5;
   }

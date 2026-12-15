@@ -311,6 +311,9 @@
 
 <style>
   .stepper-card {
+    --val-size: clamp(calc(var(--px) * 12), 13cqi, calc(var(--px) * 23));
+    --lbl-size: calc(var(--val-size) * 0.5);
+    --stack-gap: calc(var(--val-size) * 0.25);
     position: relative;
     width: 100%;
     aspect-ratio: 2 / 1;
@@ -337,7 +340,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 clamp(4px, 5cqi, 20px);
+    padding: 0 clamp(4px, 4cqi, 18px);
     gap: clamp(2px, 3cqi, 12px);
   }
 
@@ -433,21 +436,20 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: clamp(3px, 2.5cqi, 7px);
+    gap: var(--stack-gap);
   }
 
   .value-stack {
     max-width: 100%;
-    min-height: clamp(28px, 19cqi, 46px);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 1px;
+    gap: var(--stack-gap);
   }
 
   .vert-arrow {
-    font-size: clamp(18px, 13.5cqi, 34px);
+    font-size: clamp(calc(var(--px) * 9), 10.5cqi, calc(var(--px) * 18));
     line-height: 0.72;
     color: #646464;
     opacity: 0.8;
@@ -468,21 +470,21 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 1px;
-    font-size: clamp(16px, 14.5cqi, 34px);
+    gap: 0.143em;
+    font-size: var(--val-size);
     font-weight: 900;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
     line-height: 1;
   }
 
   .odometer.compact-digits {
-    font-size: clamp(13px, 11.5cqi, 27px);
-    letter-spacing: 0.02em;
+    font-size: clamp(13px, 10.5cqi, 24px);
+    gap: 0.143em;
   }
 
   .sign-char {
     display: inline-block;
-    width: 0.65em;
+    width: 0.667em;
     text-align: center;
     color: var(--fg-0);
   }
@@ -493,9 +495,10 @@
 
   .stepper-label {
     max-width: 100%;
-    font-size: clamp(8px, 4.6cqi, 11px);
-    font-weight: 800;
-    letter-spacing: 0.12em;
+    font-size: var(--lbl-size);
+    font-weight: 700;
+    letter-spacing: 0.071em;
+    padding-inline-start: 0.071em;
     color: var(--fg-2);
     text-transform: uppercase;
     line-height: 1;
@@ -511,7 +514,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 0.72em;
+    width: 0.667em;
     height: 1em;
     overflow: hidden;
     position: relative;

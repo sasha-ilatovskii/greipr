@@ -974,7 +974,8 @@ local function ordered_keys(tbl, parent_key, opts)
   end
   table.sort(rest, function(a, b)
     local ta, tb = type(a), type(b)
-    if ta == "number" and tb == "number" then return a < b end
+    if ta ~= tb then return ta < tb end
+    if ta == "number" then return a < b end
     return tostring(a) < tostring(b)
   end)
   for _, k in ipairs(rest) do

@@ -103,7 +103,7 @@
     if (!stageEl) return;
     const h = stageEl.getBoundingClientRect().height;
     if (h > 0) {
-      maxTravel = Math.max(130, Math.min(320, Math.round((h - 84) * 0.52)));
+      maxTravel = Math.max(130, Math.min(320, Math.round((h - 100) * 0.52)));
     }
   }
 
@@ -215,22 +215,45 @@
   function formatMruSource(entry: MruEntry): string {
     const src = entry.source;
     if (!src) return (entry.source_compact || "---").toUpperCase();
-    if (src.type === "none") return "WATCH";
-    const pfx = src.port ? `P${pad2(src.port)}` : "P**";
+    if (src.type === "none") return "WTC";
+    const pfx = src.port ? `P${pad2(src.port)}` : "PXX";
+    let base: string;
     if (src.type === "cc") {
       if (src.enc_fmt === "twos-complement" || src.enc_fmt === "relative-1") {
-        return `${pfx} 2CM${pad2(src.number)}`;
+        base = `${pfx} 2CM${pad2(src.number)}`;
+      } else if (src.enc_fmt === "binary-offset") {
+        base = `${pfx} BOF${pad2(src.number)}`;
+      } else if (src.enc_fmt === "sign-magnitude") {
+        base = `${pfx} SMG${pad2(src.number)}`;
+      } else {
+        base = `${pfx} CC${pad2(src.number)}`;
       }
-      if (src.enc_fmt === "binary-offset") return `${pfx} BOF${pad2(src.number)}`;
-      if (src.enc_fmt === "sign-magnitude") return `${pfx} SMG${pad2(src.number)}`;
-      return `${pfx} CC${pad2(src.number)}`;
+    } else if (src.type === "note") {
+      base = `${pfx} NT${pad2(src.number)}`;
+    } else if (src.type === "nrpn") {
+      base = `${pfx} NR${src.number}`;
+    } else if (src.type === "pitchbend") {
+      base = `${pfx} PB`;
+    } else if (src.type === "channel-pressure") {
+      base = `${pfx} CAT`;
+    } else if (src.type === "poly-pressure") {
+      base = `${pfx} PAT${pad2(src.number)}`;
+    } else {
+      base = `${pfx} ${String(src.type).toUpperCase()}`;
     }
-    if (src.type === "note") return `${pfx} NT${pad2(src.number)}`;
-    if (src.type === "nrpn") return `${pfx} NR${src.number}`;
-    if (src.type === "pitchbend") return `${pfx} PB`;
-    if (src.type === "channel-pressure") return `${pfx} CAT`;
-    if (src.type === "poly-pressure") return `${pfx} PAT${pad2(src.number)}`;
-    return `${pfx} ${String(src.type).toUpperCase()}`;
+    const gt = src.gate_type;
+    if (!gt || gt === "none") return base;
+    if (gt === "timeout") return `${base} +TMO`;
+    if (gt === "pitchbend") return `${base} +PB`;
+    if (gt === "channel-pressure") return `${base} +CAT`;
+    const gnum = pad2(src.gate_number ?? 0);
+    if (gt === "note") return `${base} +NT${gnum}`;
+    if (gt === "cc") return `${base} +CC${gnum}`;
+    if (gt === "2cm") return `${base} +2CM${gnum}`;
+    if (gt === "bof") return `${base} +BOF${gnum}`;
+    if (gt === "smg") return `${base} +SMG${gnum}`;
+    if (gt === "poly-pressure") return `${base} +PAT${gnum}`;
+    return `${base} +${String(gt).toUpperCase()}`;
   }
 
   function formatMruDestinations(entry: MruEntry): string {
@@ -239,17 +262,17 @@
     return targets
       .map((t) => {
         if (t.track === "sys") {
-          return `SYS · ${shortParamCode(t.parameter_id)}`;
+          return `SYS:${shortParamCode(t.parameter_id)}`;
         }
         const trk =
           t.track === "fx"
-            ? "FX"
+            ? "GFX"
             : t.track === "current"
               ? "CUR"
               : t.track === "auto"
                 ? "AUT"
                 : `T${pad2(Number(t.track))}`;
-        return `${trk} · ${shortSectionCode(t.section)} · ${shortParamCode(t.parameter_id)}`;
+        return `${trk}:${shortSectionCode(t.section)}:${shortParamCode(t.parameter_id)}`;
       })
       .join("   /   ");
   }
@@ -270,13 +293,13 @@
   function formatEntryLabel(entry: SnapshotSlotEntry): string {
     const trk =
       entry.track === "fx"
-        ? "FX"
+        ? "GFX"
         : entry.track === "current"
           ? "CUR"
           : entry.track === "auto"
             ? "AUT"
             : `T${String(Number(entry.track)).padStart(2, "0")}`;
-    return `${trk} · ${shortSectionCode(entry.section)} · ${shortParamCode(entry.parameter_id)}`;
+    return `${trk}:${shortSectionCode(entry.section)}:${shortParamCode(entry.parameter_id)}`;
   }
 
   function isSlotFilled(slotInfo: SnapshotSlotInfo): boolean {
@@ -310,19 +333,6 @@
       greipr.captureSnapshot(slotInfo.slot);
       retractMorph(true);
     }
-  }
-
-  function confirmClearInspectedSlot(slot: number) {
-    greipr.askConfirm({
-      title: `CLEAR S${slot}?`,
-      message: `Remove all stored parameter values from snapshot S${slot}?`,
-      confirmLabel: "CLEAR",
-      danger: true,
-      onConfirm: () => {
-        greipr.clearSnapshot(slot);
-        retractMorph(true);
-      },
-    });
   }
 
   function startHoldLoop(slotInfo: SnapshotSlotInfo) {
@@ -547,7 +557,7 @@
     {@const activeCnt = inspectedSlotInfo.active_count ?? entries.length}
     {@const totalCnt = entries.length}
     <header class="subnav">
-      <!-- Row 1: Back + SNAPSHOT Sx + Active/Total + SAVE / CLEAR -->
+      <!-- Row 1: Back + SNAPSHOT Sx + Active/Total -->
       <div class="subnav-primary">
         <div class="subnav-left">
           <button
@@ -566,30 +576,13 @@
           <div class="subnav-meter-cell" title="Active / Stored parameters">
             {activeCnt}/{totalCnt}
           </div>
-          <button
-            type="button"
-            class="subnav-btn scope-btn"
-            onclick={() => triggerHoldSave(inspectedSlotInfo)}
-            title="Capture or overwrite S{inspectSlot} with current DT2 values"
-          >
-            SAVE
-          </button>
-          <button
-            type="button"
-            class="subnav-btn clear-btn"
-            disabled={totalCnt === 0}
-            onclick={() => confirmClearInspectedSlot(inspectSlot!)}
-            title="Clear all values in S{inspectSlot}"
-          >
-            CLEAR
-          </button>
         </div>
       </div>
 
       <!-- Row 2: Contextual Hint -->
       <div class="scope-hint-row">
-        <span class="scope-hint-text truncate">
-          TAP PARAMETER TO ENABLE / MUTE IN S{inspectSlot} · × TO REMOVE
+        <span class="scope-hint-text">
+          TAP TO MUTE · × REMOVE · SAVES INSTANTLY
         </span>
       </div>
     </header>
@@ -601,8 +594,7 @@
           <div class="scope-empty">
             <p>
               <strong>S{inspectSlot}</strong> is empty. Hold the top
-              <strong>S{inspectSlot}</strong> button on LIVE or tap
-              <strong>SAVE</strong> above to capture all active mappings.
+              <strong>SAVE</strong> button on LIVE to capture all active mappings.
             </p>
           </div>
         {:else}
@@ -689,7 +681,7 @@
       />
 
       <!-- 5 Equal Columns (LS | S1 | S2 | S3 | S4): Top Management Row + Bottom Pull-Down Performance Row -->
-      <div class="snap-faders-row">
+      <div class="snap-faders-row" data-tour="live-snaps">
         {#each snapshots as slotInfo, idx (slotInfo.slot)}
           {@const filled = isSlotFilled(slotInfo)}
           {@const performable = canPerformSlot(slotInfo)}
@@ -716,10 +708,12 @@
                   ? `Last Sync (${totalCnt} params)`
                   : "Last Sync empty — tap SYNC"}
               >
-                <span class="mgmt-cap-lbl">AUTO</span>
-                {#if filled}
-                  <span class="mgmt-count tabular">{totalCnt}</span>
-                {/if}
+                <span class="mgmt-inner">
+                  <span class="mgmt-cap-lbl">AUTO</span>
+                  {#if filled}
+                    <span class="mgmt-count tabular">{totalCnt}</span>
+                  {/if}
+                </span>
               </div>
             {:else}
               <button
@@ -755,9 +749,7 @@
                   <span class="mgmt-tag">{filled ? "EDIT" : "SAVE"}</span>
                   {#if filled}
                     <span class="mgmt-count tabular">
-                      {activeCnt < totalCnt
-                        ? `${activeCnt}/${totalCnt}`
-                        : totalCnt}
+                      {activeCnt}/{totalCnt}
                     </span>
                   {/if}
                 </span>
@@ -950,10 +942,14 @@
     overflow: hidden;
   }
 
-  /* Unified Flush Level-2 Subnav (emerald theme steps, 44px rows, fixed action widths) */
+  @media (orientation: landscape) {
+    .live-page {
+      border-left: 1px solid var(--surface-hairline);
+    }
+  }
+
+  /* Unified Flush Level-2 Subnav */
   .subnav {
-    --subnav-row-h: 44px;
-    --subnav-btn-w: 76px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -962,7 +958,7 @@
 
   @media (max-width: 440px) {
     .subnav {
-      --subnav-btn-w: 66px;
+      --subnav-btn-w: var(--subnav-btn-w-sm);
     }
   }
 
@@ -994,9 +990,9 @@
   }
 
   .subnav-title {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
   }
 
@@ -1028,9 +1024,9 @@
   }
 
   .subnav-subtitle {
-    font-size: 9.5px;
+    font-size: var(--text-2xs);
     font-weight: 700;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: color-mix(in srgb, var(--section-accent) 55%, var(--fg-2));
     line-height: 1.15;
   }
@@ -1049,15 +1045,15 @@
 
     .subnav-hint-sep {
       display: inline;
-      font-size: 8.5px;
+      font-size: var(--text-2xs);
       color: color-mix(in srgb, var(--section-accent) 45%, var(--fg-2));
       line-height: 1.1;
       flex-shrink: 0;
     }
 
     .subnav-subtitle {
-      font-size: 8.5px;
-      letter-spacing: 0.05em;
+      font-size: var(--text-2xs);
+      letter-spacing: 0.07em;
       line-height: 1.1;
     }
   }
@@ -1069,7 +1065,9 @@
   .subnav-actions {
     display: flex;
     align-items: stretch;
-    gap: 0;
+    gap: 1px;
+    padding-left: 1px;
+    background: var(--bg-0);
     flex-shrink: 0;
   }
 
@@ -1080,9 +1078,9 @@
     padding: 0 4px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--fg-0);
     white-space: nowrap;
     flex-shrink: 0;
@@ -1090,40 +1088,22 @@
 
   @media (max-width: 440px) {
     .subnav-btn {
-      font-size: 10px;
-      letter-spacing: 0.03em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
     }
   }
 
-  .subnav-btn:hover:not(:disabled) {
-    filter: brightness(1.14);
+  @media (hover: hover) and (pointer: fine) {
+    .subnav-btn:hover:not(:disabled) {
+      filter: brightness(1.14);
+    }
   }
 
   .subnav-btn.back-always {
-    width: 44px;
+    width: var(--subnav-row-h);
     padding: 0;
     background: #172102;
-  }
-
-  .subnav-btn.scope-btn {
-    width: auto;
-    padding: 0 12px;
-    background: #1f2e03;
-    color: var(--fg-0);
-    font-weight: 800;
-  }
-
-  .subnav-btn.clear-btn {
-    width: auto;
-    padding: 0 12px;
-    background: #35080b;
-    color: #ff8a8f;
-    font-weight: 800;
-  }
-
-  .subnav-btn.clear-btn:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
+    border-right: 1px solid var(--bg-0);
   }
 
   .subnav-meter-cell {
@@ -1136,9 +1116,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     font-variant-numeric: tabular-nums;
   }
 
@@ -1196,7 +1176,7 @@
   }
 
   .snap-recall-kicker {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
     letter-spacing: 0.2em;
     color: rgba(255, 255, 255, 0.78);
@@ -1206,13 +1186,13 @@
   .snap-recall-slot {
     font-size: clamp(36px, 9vw, 60px);
     font-weight: 900;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--section-accent);
     line-height: 1;
   }
 
   .snap-recall-meta {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
     letter-spacing: 0.14em;
     color: #ffffff;
@@ -1250,15 +1230,15 @@
 
   .mru-src {
     flex-shrink: 0;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: #ffffff;
   }
 
   .mru-arrow {
     flex-shrink: 0;
-    font-size: 10px;
+    font-size: var(--text-xs);
     color: rgba(255, 255, 255, 0.55);
     line-height: 1;
   }
@@ -1266,9 +1246,9 @@
   .mru-dest-wrap {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: #ffffff;
   }
 
@@ -1278,9 +1258,9 @@
 
   .mru-val {
     flex-shrink: 0;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     color: #ffffff;
     min-width: 34px;
     text-align: right;
@@ -1354,8 +1334,9 @@
     z-index: 6;
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 0;
-    height: 80px;
+    gap: 1px;
+    background: var(--bg-0);
+    height: calc(var(--inspector-row-h) * 2);
     flex-shrink: 0;
   }
 
@@ -1363,21 +1344,20 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    height: 80px;
+    height: calc(var(--inspector-row-h) * 2);
     overflow: visible;
   }
 
-  /* Top Management Row (32px) */
+  /* Top Management Row */
   .snap-mgmt-cap,
   .snap-mgmt-btn {
     position: relative;
     width: 100%;
-    height: 32px;
-    min-height: 32px;
+    height: var(--inspector-row-h);
+    min-height: var(--inspector-row-h);
     padding: 0 5px;
     border: none;
-    border-bottom: 1px solid rgba(0, 0, 0, 0.72);
-    border-right: 1px solid rgba(0, 0, 0, 0.45);
+    border-bottom: 1px solid var(--bg-0);
     border-radius: 0;
     display: flex;
     align-items: center;
@@ -1390,9 +1370,9 @@
   .snap-mgmt-cap {
     background: #0b0f03;
     color: rgba(192, 254, 4, 0.34);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     user-select: none;
   }
 
@@ -1402,9 +1382,9 @@
 
   .snap-mgmt-btn {
     color: #9bb74c;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     touch-action: none;
     cursor: pointer;
     transition:
@@ -1430,8 +1410,10 @@
     color: #d7f286;
   }
 
-  .snap-mgmt-btn:hover {
-    filter: brightness(1.18);
+  @media (hover: hover) and (pointer: fine) {
+    .snap-mgmt-btn:hover {
+      filter: brightness(1.18);
+    }
   }
 
   .snap-mgmt-btn.holding {
@@ -1443,9 +1425,11 @@
     position: relative;
     z-index: 1;
     display: inline-flex;
-    align-items: center;
+    align-items: baseline;
+    justify-content: center;
     gap: 5px;
     min-width: 0;
+    white-space: nowrap;
   }
 
   .mgmt-tag {
@@ -1453,12 +1437,33 @@
   }
 
   .mgmt-count {
-    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    font-size: var(--text-sm);
     font-weight: 800;
-    padding: 1px 4px;
+    padding: 3px 4px 2px;
     background: rgba(192, 254, 4, 0.14);
     color: var(--section-accent);
-    line-height: 1.1;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 440px) {
+    .snap-mgmt-cap,
+    .snap-mgmt-btn {
+      padding: 0 3px;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
+    }
+
+    .mgmt-inner {
+      gap: 3px;
+    }
+
+    .mgmt-count {
+      font-size: var(--text-xs);
+      padding: 2px 3px 1px;
+    }
   }
 
   .snap-mgmt-cap .mgmt-count {
@@ -1466,10 +1471,10 @@
     color: rgba(192, 254, 4, 0.65);
   }
 
-  /* Bottom Performance Wrapper (48px) */
+  /* Bottom Performance Wrapper */
   .snap-perf-wrap {
     position: relative;
-    height: 48px;
+    height: var(--inspector-row-h);
     flex-shrink: 0;
     overflow: visible;
   }
@@ -1487,15 +1492,15 @@
   }
 
   .dock-ghost-lbl {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: rgba(192, 254, 4, 0.24);
   }
 
   .snap-track {
     position: absolute;
-    top: 48px;
+    top: var(--inspector-row-h);
     left: 0;
     right: 0;
     z-index: 2;
@@ -1549,15 +1554,14 @@
     position: relative;
     z-index: 4;
     width: 100%;
-    height: 48px;
-    min-height: 48px;
+    height: var(--inspector-row-h);
+    min-height: var(--inspector-row-h);
     padding: 0 6px;
     border: none;
-    border-right: 1px solid rgba(0, 0, 0, 0.45);
     border-radius: 0;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: #9cb84a;
     display: flex;
     align-items: center;
@@ -1613,13 +1617,13 @@
   }
 
   .snap-fader-btn.selected {
-    background: var(--section-accent);
+    background: var(--btn-accent-bg);
     color: #000000;
   }
 
   .snap-fader-btn.pulled,
   .snap-fader-btn.dragging {
-    background: var(--section-accent);
+    background: var(--btn-accent-bg);
     color: #000000;
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65);
   }
@@ -1641,6 +1645,11 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    line-height: 1;
+  }
+
+  .slot-lbl {
+    line-height: 1;
   }
 
   .slot-dot {
@@ -1671,7 +1680,7 @@
     left: 50%;
     bottom: 2px;
     transform: translateX(-50%);
-    font-size: 9px;
+    font-size: var(--text-2xs);
     line-height: 1;
     color: currentColor;
     opacity: 0.72;
@@ -1683,16 +1692,16 @@
     position: absolute;
     top: 0;
     left: calc(100% + 6px);
-    height: 48px;
+    height: var(--inspector-row-h);
     z-index: 7;
     display: inline-flex;
     align-items: center;
     padding: 0 8px;
     background: #141d02;
     color: var(--section-accent);
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     white-space: nowrap;
     pointer-events: none;
     transition: transform 230ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1720,13 +1729,14 @@
     background: #141d02;
     display: flex;
     align-items: center;
-    padding: 0 12px;
+    padding: 8px 12px;
   }
 
   .scope-hint-text {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.07em;
+    line-height: 1.35;
     color: #c9f25c;
   }
 
@@ -1747,7 +1757,7 @@
     padding: 24px 12px;
     text-align: center;
     color: var(--fg-2);
-    font-size: 12px;
+    font-size: var(--text-sm);
     border: 1px dashed var(--border-mid);
     border-radius: var(--radius-sm);
   }
@@ -1798,8 +1808,10 @@
     cursor: pointer;
   }
 
-  .scope-row-main:hover {
-    background: rgba(255, 255, 255, 0.03);
+  @media (hover: hover) and (pointer: fine) {
+    .scope-row-main:hover {
+      background: rgba(255, 255, 255, 0.03);
+    }
   }
 
   .scope-del-btn {
@@ -1809,7 +1821,7 @@
     border: none;
     border-left: 1px solid var(--border-subtle);
     color: var(--fg-2);
-    font-size: 16px;
+    font-size: var(--text-lg);
     font-weight: 700;
     display: inline-flex;
     align-items: center;
@@ -1820,9 +1832,11 @@
       color 0.12s ease;
   }
 
-  .scope-del-btn:hover {
-    background: #35080b;
-    color: #ff8a8f;
+  @media (hover: hover) and (pointer: fine) {
+    .scope-del-btn:hover {
+      background: #35080b;
+      color: #ff8a8f;
+    }
   }
 
   .scope-row-left {
@@ -1851,13 +1865,13 @@
   }
 
   .scope-label {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 700;
     color: var(--fg-0);
   }
 
   .scope-meta {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
   }
 
@@ -1869,15 +1883,15 @@
   }
 
   .scope-val {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 700;
     color: var(--fg-1);
   }
 
   .scope-state {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--accent-cyan);
   }
 

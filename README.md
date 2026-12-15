@@ -2,7 +2,7 @@
 
 **Digitakt II MIDI Mediator for monome norns.**
 
-Greipr sits between your external MIDI controllers (faders, pots, relative encoders, touchstrips, pads) and an **Elektron Digitakt II**, adding jump-free `pickup` takeover, multi-destination macros, per-target shaping, scene snapshots & morphing, LED feedback, and read-only SysEx state synchronization.
+Greipr sits between your external MIDI controllers (faders, pots, relative encoders, touchstrips, pads) and an **Elektron Digitakt II**, adding jump-free `pickup` takeover, multi-destination macros, per-target shaping, scene snapshots & morphing, outgoing feedback, and read-only SysEx state synchronization.
 
 ---
 
@@ -20,7 +20,7 @@ Greipr sits between your external MIDI controllers (faders, pots, relative encod
   - Supports both **`OUTPUT CH = TRK`** (sync on Program Change & manual trigger, zero background traffic) and **`OUTPUT CH = AUTO`** / **`Current` track** targets (optional tempo-synced active-track polling `off` / `1/4` / `1/8` / `1/16` + automatic `0x6B` sync on track switch).
   - **100% read-only**: Greipr never sends SysEx write (`0x5n`) messages to your Digitakt II.
 - **Snapshots & Morphing**: capture up to 4 scene snapshots (`S1..S4`) plus auto-captured `LSTSNC`, recall or smoothly morph between them from a fader/knob.
-- **Outgoing LED Feedback (`FBCK`)**: drive controller LEDs, rings, and buttons (`value`, `gate`, `range`) directly from Digitakt II state.
+- **Outgoing Feedback (`FBCK`)**: drive controller LEDs, rings, motorized faders, and indicators (`value`, `gate`, `range`) directly from Digitakt II state.
 - **Profiles**: save, load, sort, switch, and import declarative `.yaml` profiles via `~/dust/data/greipr/import/` (stored as ready-to-edit YAML in `~/dust/data/greipr/profiles/`).
 
 ---

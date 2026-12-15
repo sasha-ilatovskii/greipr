@@ -25,17 +25,43 @@ interface StoredProfileRecord {
 
 export class GreiprStorage {
   private dbPromise: Promise<IDBDatabase> | null = null;
+  private idbDisabled = false;
   private memoryKv = new Map<string, unknown>();
   private memoryProfiles = new Map<string, StoredProfileRecord>();
 
+  get usingMemoryFallback(): boolean {
+    return this.idbDisabled;
+  }
+
   private get hasIdb(): boolean {
-    return typeof indexedDB !== 'undefined';
+    return !this.idbDisabled && typeof indexedDB !== 'undefined';
   }
 
   private openDb(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
-    this.dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
+    this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.dbPromise = null;
+        this.idbDisabled = true;
+        reject(err);
+      };
+
+      const timer = setTimeout(() => {
+        fail(new Error('IndexedDB open timed out (database locked by another tab)'));
+      }, 2500);
+
+      let req: IDBOpenDBRequest;
+      try {
+        req = indexedDB.open(DB_NAME, DB_VERSION);
+      } catch (err) {
+        fail(err);
+        return;
+      }
+
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_KV)) {
@@ -45,17 +71,45 @@ export class GreiprStorage {
           db.createObjectStore(STORE_PROFILES, { keyPath: 'name' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        if (settled) {
+          req.result.close();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          this.dbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onblocked = () => {
+        fail(new Error('IndexedDB open blocked by another open tab'));
+      };
+      req.onerror = () => {
+        fail(req.error ?? new Error('IndexedDB open failed'));
+      };
     });
     return this.dbPromise;
   }
 
+  private async tryOpenDb(): Promise<IDBDatabase | null> {
+    if (!this.hasIdb) return null;
+    try {
+      return await this.openDb();
+    } catch (err) {
+      console.warn('GreiprStorage falling back to in-memory storage:', err);
+      return null;
+    }
+  }
+
   private async kvGet<T>(key: string): Promise<T | null> {
-    if (!this.hasIdb) {
+    const db = await this.tryOpenDb();
+    if (!db) {
       return (this.memoryKv.get(key) as T) ?? null;
     }
-    const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_KV, 'readonly');
       const req = tx.objectStore(STORE_KV).get(key);
@@ -65,11 +119,11 @@ export class GreiprStorage {
   }
 
   private async kvSet(key: string, value: unknown): Promise<void> {
-    if (!this.hasIdb) {
+    const db = await this.tryOpenDb();
+    if (!db) {
       this.memoryKv.set(key, structuredClone(value));
       return;
     }
-    const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_KV, 'readwrite');
       tx.objectStore(STORE_KV).put(value, key);
@@ -92,6 +146,14 @@ export class GreiprStorage {
 
   async saveSession(session: StoredSession): Promise<void> {
     await this.kvSet('session', session);
+  }
+
+  async loadOnboardingDone(): Promise<boolean> {
+    return (await this.kvGet<boolean>('onboarding_v1_done')) === true;
+  }
+
+  async saveOnboardingDone(done: boolean): Promise<void> {
+    await this.kvSet('onboarding_v1_done', done);
   }
 
   sanitizeName(name: string): string {
@@ -120,11 +182,11 @@ export class GreiprStorage {
       data: { ...data, updated_at },
     };
 
-    if (!this.hasIdb) {
+    const db = await this.tryOpenDb();
+    if (!db) {
       this.memoryProfiles.set(safe, structuredClone(rec));
       return safe;
     }
-    const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_PROFILES, 'readwrite');
       tx.objectStore(STORE_PROFILES).put(rec);
@@ -137,14 +199,14 @@ export class GreiprStorage {
   async loadProfile(name: string): Promise<ProfileData | null> {
     const safe = this.sanitizeName(name);
     const candidates = name && name !== safe ? [name, safe] : [safe];
-    if (!this.hasIdb) {
+    const db = await this.tryOpenDb();
+    if (!db) {
       for (const key of candidates) {
         const hit = this.memoryProfiles.get(key);
         if (hit) return structuredClone(hit.data);
       }
       return null;
     }
-    const db = await this.openDb();
     for (const key of candidates) {
       const rec = await new Promise<StoredProfileRecord | undefined>((resolve, reject) => {
         const tx = db.transaction(STORE_PROFILES, 'readonly');
@@ -160,14 +222,14 @@ export class GreiprStorage {
   async deleteProfile(name: string): Promise<boolean> {
     const safe = this.sanitizeName(name);
     const keys = name && name !== safe ? [name, safe] : [safe];
-    if (!this.hasIdb) {
+    const db = await this.tryOpenDb();
+    if (!db) {
       let deleted = false;
       for (const key of keys) {
         if (this.memoryProfiles.delete(key)) deleted = true;
       }
       return deleted;
     }
-    const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_PROFILES, 'readwrite');
       const store = tx.objectStore(STORE_PROFILES);
@@ -182,10 +244,10 @@ export class GreiprStorage {
     sortMode: 'date_desc' | 'date_asc' | 'name_asc' | 'name_desc' = 'date_desc',
   ): Promise<StoredProfileMeta[]> {
     let records: StoredProfileRecord[];
-    if (!this.hasIdb) {
+    const db = await this.tryOpenDb();
+    if (!db) {
       records = Array.from(this.memoryProfiles.values());
     } else {
-      const db = await this.openDb();
       records = await new Promise<StoredProfileRecord[]>((resolve, reject) => {
         const tx = db.transaction(STORE_PROFILES, 'readonly');
         const req = tx.objectStore(STORE_PROFILES).getAll();
@@ -258,9 +320,9 @@ export class GreiprStorage {
     this.memoryKv.clear();
     this.memoryProfiles.clear();
 
-    if (this.hasIdb) {
+    const db = await this.tryOpenDb();
+    if (db) {
       try {
-        const db = await this.openDb();
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction([STORE_KV, STORE_PROFILES], 'readwrite');
           tx.objectStore(STORE_KV).clear();
@@ -268,18 +330,12 @@ export class GreiprStorage {
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
         });
+      } catch (err) {
+        console.warn('GreiprStorage clearAllData failed:', err);
+      } finally {
         db.close();
-      } catch {
-        // Proceed to delete database even if store clear failed
+        this.dbPromise = null;
       }
-      this.dbPromise = null;
-
-      await new Promise<void>((resolve) => {
-        const req = indexedDB.deleteDatabase(DB_NAME);
-        req.onsuccess = () => resolve();
-        req.onerror = () => resolve();
-        req.onblocked = () => resolve();
-      });
     }
 
     try {

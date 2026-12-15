@@ -860,8 +860,7 @@
 
 <style>
   .prfl-shell {
-    --subnav-row-h: 44px;
-    --subnav-btn-w: 76px;
+    --subnav-row-h: var(--inspector-row-h);
     position: relative;
     height: 100%;
     display: flex;
@@ -872,7 +871,7 @@
 
   @media (max-width: 440px) {
     .prfl-shell {
-      --subnav-btn-w: 64px;
+      --subnav-btn-w: var(--subnav-btn-w-sm);
     }
   }
 
@@ -902,7 +901,7 @@
   }
 
   .subnav-active-row {
-    min-height: 48px;
+    min-height: var(--inspector-row-h);
     background: #141414;
     border-top: 1px solid var(--bg-0);
     display: flex;
@@ -919,7 +918,6 @@
     min-height: var(--subnav-row-h);
     background: #141414;
     border-top: 1px solid var(--bg-0);
-    border-left: 3px solid var(--fg-0);
     display: flex;
     align-items: stretch;
     justify-content: space-between;
@@ -935,9 +933,9 @@
   }
 
   .filter-label {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -948,15 +946,17 @@
     border-radius: 0;
     min-height: 28px;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     color: var(--fg-0);
     gap: 6px;
   }
 
-  .active-chip:hover {
-    background: rgba(255, 255, 255, 0.2);
+  @media (hover: hover) and (pointer: fine) {
+    .active-chip:hover {
+      background: rgba(255, 255, 255, 0.2);
+    }
   }
 
   .chip-x {
@@ -969,7 +969,6 @@
     min-height: var(--subnav-row-h);
     background: #101010;
     border-top: 1px solid var(--bg-0);
-    border-left: 3px solid var(--fg-0);
     display: flex;
     align-items: stretch;
     justify-content: space-between;
@@ -988,9 +987,9 @@
   }
 
   .subnav-title {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
   }
 
@@ -1012,9 +1011,11 @@
     gap: 8px;
   }
 
-  :global(.subnav-title-hold:hover:not(:disabled)) {
-    background: rgba(255, 255, 255, 0.04);
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    :global(.subnav-title-hold:hover:not(:disabled)) {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: transparent;
+    }
   }
 
   :global(.subnav-title-hold:active:not(:disabled)) {
@@ -1032,15 +1033,15 @@
     padding: 1px 5px;
     background: var(--fg-0);
     color: #000000;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     line-height: 1.2;
     flex-shrink: 0;
   }
 
   .hdr-chevron {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
     line-height: 1;
     flex-shrink: 0;
@@ -1064,9 +1065,9 @@
     display: inline-flex;
     align-items: center;
     padding: 0 12px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -1086,8 +1087,10 @@
     text-align: left;
   }
 
-  .active-name-trigger:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.04);
+  @media (hover: hover) and (pointer: fine) {
+    .active-name-trigger:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.04);
+    }
   }
 
   .active-name-trigger:disabled {
@@ -1104,9 +1107,9 @@
   }
 
   .active-name-txt {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-0);
   }
 
@@ -1118,30 +1121,34 @@
   .rename-glyph {
     padding: 1px 5px;
     background: rgba(255, 255, 255, 0.06);
-    font-size: 9px;
+    font-size: var(--text-2xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
     line-height: 1.25;
     flex-shrink: 0;
   }
 
-  .active-name-trigger:hover:not(:disabled) .rename-glyph {
-    color: var(--fg-0);
-    background: rgba(255, 255, 255, 0.12);
+  @media (hover: hover) and (pointer: fine) {
+    .active-name-trigger:hover:not(:disabled) .rename-glyph {
+      color: var(--fg-0);
+      background: rgba(255, 255, 255, 0.12);
+    }
   }
 
   .active-meta-line {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
   }
 
   .subnav-actions {
     display: flex;
     align-items: stretch;
-    gap: 0;
+    gap: 1px;
+    padding-left: 1px;
+    background: var(--bg-0);
     flex-shrink: 0;
   }
 
@@ -1152,9 +1159,9 @@
     padding: 0 4px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--fg-0);
     white-space: nowrap;
     flex-shrink: 0;
@@ -1162,13 +1169,15 @@
 
   @media (max-width: 440px) {
     .subnav-btn {
-      font-size: 10px;
-      letter-spacing: 0.03em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
     }
   }
 
-  .subnav-btn:hover:not(:disabled) {
-    filter: brightness(1.14);
+  @media (hover: hover) and (pointer: fine) {
+    .subnav-btn:hover:not(:disabled) {
+      filter: brightness(1.14);
+    }
   }
 
   .subnav-btn.step-1 {
@@ -1187,13 +1196,13 @@
   }
 
   .subnav-btn.svc-accent {
-    background: var(--fg-0);
+    background: var(--btn-white-bg);
     color: #000000;
     font-weight: 800;
   }
 
   .subnav-btn.svc-save {
-    background: var(--accent-amber);
+    background: var(--btn-amber-bg);
     color: #000000;
     font-weight: 800;
   }
@@ -1206,7 +1215,7 @@
 
   /* Profiles List Body + Integrated Gesture Legend */
   :global(.prfl-body-scroll) {
-    border-top: 6px solid var(--bg-0);
+    border-top: var(--zone-gap) solid var(--bg-0);
   }
 
   .prfl-body {
@@ -1220,9 +1229,9 @@
   .hud-legend {
     flex-shrink: 0;
     padding: 6px 14px 4px;
-    font-size: 10.5px;
+    font-size: var(--text-xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: #666666;
     white-space: nowrap;
     overflow: hidden;
@@ -1248,8 +1257,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    font-size: 11px;
-    letter-spacing: 0.06em;
+    font-size: var(--text-sm);
+    letter-spacing: 0.08em;
   }
 
   .report-close {
@@ -1260,14 +1269,14 @@
     background: rgba(255, 255, 255, 0.08);
     border: none;
     border-radius: 0;
-    font-size: 16px;
+    font-size: var(--text-lg);
     color: var(--fg-0);
   }
 
   .report-list {
     margin: 0;
     padding-left: 16px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     line-height: 1.45;
   }
 
@@ -1288,30 +1297,45 @@
     justify-content: center;
     gap: 8px;
     text-align: center;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     color: var(--fg-2);
   }
 
   .empty-sub {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 500;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.04em;
     color: var(--fg-3);
   }
 
   .clear-empty-btn {
-    margin-top: 6px;
-    min-height: 40px;
-    padding: 0 16px;
+    margin-top: var(--sp-2);
+    width: calc(var(--empty-grid) * 11);
+    height: var(--inspector-row-h);
+    min-height: var(--inspector-row-h);
+    padding: 0 var(--empty-grid);
     border: none;
     border-radius: 0;
     background: #222222;
     color: var(--fg-0);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .clear-empty-btn:hover:not(:disabled) {
+      background: #2b2b2b;
+      border-color: transparent;
+    }
+  }
+
+  .clear-empty-btn:active:not(:disabled) {
+    transform: none;
+    filter: brightness(1.14);
   }
 
   .profile-list {
@@ -1338,8 +1362,9 @@
   .profile-head {
     position: relative;
     overflow: hidden;
-    min-height: 52px;
-    padding: 8px 14px;
+    height: var(--subnav-row-h);
+    min-height: var(--subnav-row-h);
+    padding: 5px 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1386,7 +1411,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
     color: #000000;
   }
@@ -1414,33 +1439,33 @@
   .row-rename-glyph {
     padding: 1px 5px;
     background: rgba(255, 255, 255, 0.05);
-    font-size: 9px;
+    font-size: var(--text-2xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
     line-height: 1.25;
     flex-shrink: 0;
   }
 
   .profile-name {
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-0);
   }
 
   .profile-date {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
   }
 
   .profile-counts {
     position: relative;
     z-index: 1;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
     white-space: nowrap;
     flex-shrink: 0;
@@ -1450,32 +1475,35 @@
   .profile-actions {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0;
+    gap: 1px;
+    background: var(--bg-0);
     border-top: 1px solid var(--bg-0);
     overflow: hidden;
   }
 
   .pa-btn {
-    min-height: 44px;
-    height: 44px;
+    min-height: var(--subnav-row-h);
+    height: var(--subnav-row-h);
     padding: 0 6px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     white-space: nowrap;
   }
 
   @media (max-width: 440px) {
     .pa-btn {
-      font-size: 10px;
-      letter-spacing: 0.04em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.06em;
     }
   }
 
-  .pa-btn:hover:not(:disabled) {
-    filter: brightness(1.15);
+  @media (hover: hover) and (pointer: fine) {
+    .pa-btn:hover:not(:disabled) {
+      filter: brightness(1.15);
+    }
   }
 
   .pa-btn:active:not(:disabled) {
@@ -1507,7 +1535,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 900;
     letter-spacing: 0.14em;
     color: var(--fg-0);

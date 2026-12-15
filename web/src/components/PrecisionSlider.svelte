@@ -159,7 +159,7 @@
   }
 
   .pslider-val {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 700;
     color: var(--fg-0);
     display: inline-flex;
@@ -168,9 +168,9 @@
   }
 
   .fine-tag {
-    font-size: 11px;
+    font-size: var(--text-sm);
     padding: 1px 4px;
-    border-radius: 3px;
+    border-radius: 0;
     background: var(--accent-cyan-bg);
     color: var(--accent-cyan);
     border: 1px solid var(--accent-cyan);
@@ -188,7 +188,7 @@
     height: 36px;
     min-height: 36px;
     padding: 0;
-    font-size: 16px;
+    font-size: var(--text-lg);
     font-weight: 700;
   }
 
@@ -241,7 +241,7 @@
     transform: translateX(-50%);
     background: var(--fg-0);
     border: 2px solid var(--bg-0);
-    border-radius: 3px;
+    border-radius: 0;
     pointer-events: none;
     box-shadow: 0 0 0 1px var(--border-strong);
   }

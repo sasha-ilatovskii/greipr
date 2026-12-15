@@ -1,7 +1,39 @@
 @font-face {
-  font-family: 'Departure Mono';
-  src: url('../assets/fonts/DepartureMono-Regular.woff2') format('woff2');
-  font-weight: 100 900;
+  font-family: 'PixelCode';
+  src: url('../assets/fonts/PixelCode.woff2') format('woff2');
+  font-weight: 100 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'PixelCode';
+  src: url('../assets/fonts/PixelCode-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'PixelCode';
+  src: url('../assets/fonts/PixelCode-DemiBold.woff2') format('woff2');
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'PixelCode';
+  src: url('../assets/fonts/PixelCode-Bold.woff2') format('woff2');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'PixelCode';
+  src: url('../assets/fonts/PixelCode-ExtraBold.woff2') format('woff2');
+  font-weight: 900;
   font-style: normal;
   font-display: swap;
 }
@@ -20,7 +52,7 @@
   --surface-control: #1c1c1c;
   --surface-control-hover: #252525;
   --surface-hairline: #262626;
-  --zone-gap: 6px;
+  --zone-gap: calc(var(--px) * 6);        /* 8px (1 glyph cell) */
 
   --border-subtle: #1f1f1f;
   --border-mid: #303030;
@@ -66,17 +98,52 @@
   --section-tint: rgba(255, 255, 255, 0.08);
   --section-border: var(--border-strong);
 
-  --font-mono: 'Departure Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  --font-sans: 'Departure Mono', -apple-system, BlinkMacSystemFont, sans-serif;
+  --btn-accent-bg: color-mix(in srgb, var(--section-accent) 82%, #000000);
+  --btn-white-bg: #c8c8c8;
+  --btn-amber-bg: color-mix(in srgb, var(--accent-amber) 78%, #000000);
+  --btn-red-bg: color-mix(in srgb, var(--accent-red) 78%, #000000);
 
-  --radius-xs: 2px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
+  --font-mono: 'PixelCode', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --mono-track: 0.03em;
 
-  --touch-min: 44px;
-  --topbar-h: 56px;
-  --bottombar-h: var(--topbar-h);
+  /* PixelCode Native Pixel Grid (1em = 9 font-px, 1 glyph cell = 6 font-px) */
+  --px: calc(12px / 9);                   /* 1 font-pixel (~1.333px; 4 device px @3x) */
+  --px-cell: calc(var(--px) * 6);         /* 8px  (1 glyph advance width) */
+  --px-em: calc(var(--px) * 9);           /* 12px (1 full em) */
+
+  /* Monospace Type Scale (PixelCode 9px native grid, 1.5px quantum) */
+  --px-type: calc(var(--px) * 1.125);     /* 1.5px (3 device px @2x) */
+  --text-2xs: calc(var(--px-type) * 6);   /* 9px    (1.0x native PixelCode) */
+  --text-xs: calc(var(--px-type) * 7);    /* 10.5px */
+  --text-sm: calc(var(--px-type) * 8);    /* 12px   (4 device px @3x) */
+  --text-md: calc(var(--px-type) * 9);    /* 13.5px (3 device px @2x) */
+  --text-lg: calc(var(--px-type) * 12);   /* 18px   (2.0x native PixelCode) */
+
+  /* Spacing Scale (integer font-px steps) */
+  --sp-1: calc(var(--px) * 3);            /* 4px  (0.5 cell) */
+  --sp-2: calc(var(--px) * 6);            /* 8px  (1 cell) */
+  --sp-3: calc(var(--px) * 9);            /* 12px (1 em) */
+  --sp-4: calc(var(--px) * 12);           /* 16px (2 cells) */
+  --sp-5: calc(var(--px) * 15);           /* 20px (2.5 cells) */
+  --sp-6: calc(var(--px) * 18);           /* 24px (3 cells = 2 em) */
+
+  /* Radii (strict sharp corners across Marathon Core UI) */
+  --radius-xs: 0;
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+
+  /* Structural Layout Tokens (integer font-px steps) */
+  --touch-min: calc(var(--px) * 33);      /* 44px (33 font-px) */
+  --subnav-row-h: calc(var(--px) * 33);   /* 44px (33 font-px) */
+  --subnav-btn-w: calc(var(--px) * 63);   /* 84px (63 font-px) */
+  --subnav-btn-w-sm: calc(var(--px) * 54);/* 72px (9 cells) */
+  --inspector-row-h: calc(var(--px) * 36);/* 48px (6 cells = 4 em) */
+  --topbar-h: calc(var(--px) * 42);       /* 56px (7 cells) */
+  --bottombar-h: var(--topbar-h);         /* 56px */
+  --empty-grid: calc(var(--px) * 12);     /* 16px (2 cells) */
+  --vis-fade: calc(var(--px) * 36);       /* 48px (6 cells = 3 empty-grid) */
 }
 
 *,
@@ -100,7 +167,9 @@ body,
   color: var(--fg-0);
   font-family: var(--font-mono);
   font-synthesis-weight: none;
-  font-size: 13px;
+  font-variant-ligatures: none;
+  letter-spacing: var(--mono-track);
+  font-size: var(--text-md);
   line-height: 1.4;
   overflow: hidden;
   overscroll-behavior: none;
@@ -121,13 +190,14 @@ button {
   border: 1px solid var(--border-mid);
   border-radius: var(--radius-sm);
   color: var(--fg-0);
+  font-weight: 700;
   cursor: pointer;
-  padding: 8px 12px;
-  min-height: 40px;
+  padding: var(--sp-2) var(--sp-3);
+  min-height: calc(var(--px) * 30);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: calc(var(--px) * 5);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -135,9 +205,11 @@ button {
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
 }
 
-button:hover:not(:disabled) {
-  background: var(--bg-3);
-  border-color: var(--border-strong);
+@media (hover: hover) and (pointer: fine) {
+  button:hover:not(:disabled) {
+    background: var(--bg-3);
+    border-color: var(--border-strong);
+  }
 }
 
 button:active:not(:disabled) {
@@ -157,14 +229,16 @@ button:disabled {
 }
 
 button.primary {
-  background: var(--section-accent);
+  background: var(--btn-accent-bg);
   color: var(--section-on-accent);
-  border-color: var(--section-accent);
-  font-weight: 700;
+  border-color: var(--btn-accent-bg);
+  font-weight: 800;
 }
 
-button.primary:hover:not(:disabled) {
-  filter: brightness(1.08);
+@media (hover: hover) and (pointer: fine) {
+  button.primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
 }
 
 button.amber {
@@ -196,15 +270,17 @@ button.ghost {
   border-color: transparent;
 }
 
-button.ghost:hover:not(:disabled) {
-  background: var(--bg-2);
-  border-color: var(--border-subtle);
+@media (hover: hover) and (pointer: fine) {
+  button.ghost:hover:not(:disabled) {
+    background: var(--bg-2);
+    border-color: var(--border-subtle);
+  }
 }
 
 button.compact {
-  min-height: 34px;
-  padding: 4px 9px;
-  font-size: 11px;
+  min-height: calc(var(--px) * 26);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--text-xs);
 }
 
 input[type='text'],
@@ -214,8 +290,8 @@ select {
   border: 1px solid var(--border-mid);
   border-radius: var(--radius-sm);
   color: var(--fg-0);
-  padding: 8px 10px;
-  min-height: 40px;
+  padding: var(--sp-2) calc(var(--px) * 8);
+  min-height: calc(var(--px) * 30);
   outline: none;
   width: 100%;
 }
@@ -234,10 +310,10 @@ select:focus {
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
+  border-radius: 0;
+  font-size: var(--text-sm);
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   border: 1px solid var(--border-mid);
   background: var(--bg-2);
@@ -280,11 +356,11 @@ select:focus {
 
 .seg-btn {
   flex: 1 1 auto;
-  min-height: 36px;
-  padding: 5px 8px;
-  font-size: 11px;
+  min-height: calc(var(--px) * 27);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--text-xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   background: transparent;
   border: 1px solid transparent;
   color: var(--fg-2);
@@ -301,13 +377,13 @@ select:focus {
   background: var(--bg-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 12px;
+  padding: var(--sp-3);
 }
 
 .section-label {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--fg-2);
 }
