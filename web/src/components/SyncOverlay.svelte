@@ -97,8 +97,8 @@
     align-items: center;
     gap: 10px;
     font-weight: 700;
-    letter-spacing: 0.08em;
-    font-size: 12px;
+    letter-spacing: 0.1em;
+    font-size: var(--text-sm);
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.8);
   }
 

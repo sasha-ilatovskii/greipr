@@ -263,7 +263,7 @@
     top: 0;
     right: 1px;
     width: 3px;
-    border-radius: 1px;
+    border-radius: 0;
     background: color-mix(in srgb, var(--fg-1) 52%, transparent);
     cursor: pointer;
     will-change: transform, height;
@@ -276,9 +276,15 @@
     background: color-mix(in srgb, var(--section-accent) 78%, var(--fg-0));
   }
 
-  .sa-track:hover .sa-thumb,
   .sa-track.dragging .sa-thumb {
     width: 5px;
     background: var(--section-accent);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .sa-track:hover .sa-thumb {
+      width: 5px;
+      background: var(--section-accent);
+    }
   }
 </style>

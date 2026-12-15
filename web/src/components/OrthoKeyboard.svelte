@@ -241,20 +241,20 @@
   }
 
   .ortho-title {
-    font-size: 14px;
+    font-size: var(--text-md);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
   }
 
   .ortho-sub {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
     margin-top: 2px;
   }
 
   .ortho-count {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
     font-weight: 700;
   }
@@ -276,7 +276,7 @@
     min-width: 0;
     font-size: clamp(16px, 3.2vw, 22px);
     font-weight: 800;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     white-space: pre-wrap;
     word-break: break-all;
     display: flex;
@@ -361,30 +361,32 @@
 
   .key-cancel {
     grid-column: span 3;
-    font-size: 12px;
-    letter-spacing: 0.08em;
+    font-size: var(--text-sm);
+    letter-spacing: 0.1em;
     color: var(--fg-1);
     background: var(--bg-1);
   }
 
   .key-space {
     grid-column: span 4;
-    font-size: 12px;
-    letter-spacing: 0.1em;
+    font-size: var(--text-sm);
+    letter-spacing: 0.12em;
     color: var(--fg-1);
   }
 
   .key-ok {
     grid-column: span 3;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     background: var(--fg-0);
     color: var(--bg-0);
     border-color: var(--fg-0);
   }
 
-  .key-ok:hover:not(:disabled) {
-    background: #ffffff;
+  @media (hover: hover) and (pointer: fine) {
+    .key-ok:hover:not(:disabled) {
+      background: #ffffff;
+    }
   }
 </style>

@@ -374,6 +374,10 @@ function M.create(host)
     end,
   })
 
+  -- Web PWA keeps mapping & feedback names empty until explicitly assigned
+  function router:build_mapping_name() return "" end
+  function router:build_feedback_name() return "" end
+
   local api = { router = router }
 
   -- ---------------------------------------------------------------------------
@@ -556,7 +560,7 @@ function M.create(host)
     local pname = p and p.short or tostring(t.parameter_id or "?")
     local tprefix
     if t.track == "fx" then
-      tprefix = "FX"
+      tprefix = "GFX"
     elseif t.track == "auto" then
       tprefix = "AUT"
     elseif t.track == "current" then
@@ -792,11 +796,11 @@ function M.create(host)
       for di, d in ipairs(rule.dests or {}) do
         dests_arr[di] = d
         dst_labels[di] = string.format(
-          "P%s %s%d ch%d [%s]",
-          tostring(d.port or "*"),
-          d.type == "note" and "N" or "CC",
-          tonumber(d.number) or 0,
+          "P%s:CH%02d:%s%02d [%s]",
+          d.port and string.format("%02d", tonumber(d.port)) or "XX",
           tonumber(d.channel) or 1,
+          d.type == "note" and "NT" or "CC",
+          tonumber(d.number) or 0,
           string.upper(string.sub(d.mode or "val", 1, 3))
         )
       end
@@ -1213,10 +1217,11 @@ function M.create(host)
         shifted = true
       end
     end
-    if shifted then
-      copy.name = string.upper(router:build_mapping_name(copy.targets))
+    local base_name = (copy.name and copy.name:match("^%s*(.-)%s*$")) or ""
+    if shifted or base_name == "" then
+      copy.name = ""
     else
-      copy.name = string.upper(copy.name or "MAP") .. " COPY"
+      copy.name = string.upper(base_name) .. " COPY"
     end
     local added = router:add_mapping(copy)
     if added and added.enabled ~= false then

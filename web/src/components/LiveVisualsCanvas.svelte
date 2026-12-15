@@ -294,6 +294,18 @@
     background: var(--stage-bg);
   }
 
+  .visuals-host::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to bottom, var(--stage-bg) 0%, transparent var(--vis-fade)),
+      linear-gradient(to top, var(--stage-bg) 0%, transparent var(--vis-fade)),
+      linear-gradient(to right, var(--stage-bg) 0%, transparent var(--vis-fade)),
+      linear-gradient(to left, var(--stage-bg) 0%, transparent var(--vis-fade));
+  }
+
   .visuals-host.fallback {
     background-image: radial-gradient(
       circle,

@@ -66,7 +66,7 @@
   );
   let isWideDesktop = $state(
     typeof window !== "undefined"
-      ? window.matchMedia("(min-width: 1024px)").matches
+      ? window.matchMedia("(min-width: 1280px)").matches
       : false,
   );
   const isSplitView = $derived(isLandscape || !isNarrowViewport);
@@ -108,7 +108,7 @@
   onMount(() => {
     const mqNarrow = window.matchMedia("(max-width: 859px)");
     const mqLand = window.matchMedia("(orientation: landscape)");
-    const mqWide = window.matchMedia("(min-width: 1024px)");
+    const mqWide = window.matchMedia("(min-width: 1280px)");
     const sync = () => {
       isNarrowViewport = mqNarrow.matches;
       isLandscape = mqLand.matches;
@@ -425,7 +425,7 @@
           dst.number = cap.number ?? 0;
         });
         greipr.showToast(
-          `LED DST LEARNED (CH${cap.channel} #${cap.number})`,
+          `DST LEARNED (CH${cap.channel} #${cap.number})`,
           "ok",
         );
       }
@@ -477,7 +477,7 @@
     { value: "sys", code: "SYS", label: "System Greipr State" },
     { value: "current", code: "CUR", label: "Active Track (Current)" },
     { value: "auto", code: "AUT", label: "Auto Channel" },
-    { value: "fx", code: "FX", label: "Global FX Channel" },
+    { value: "fx", code: "GFX", label: "Global FX Channel" },
     ...Array.from({ length: 16 }, (_, i) => ({
       value: String(i + 1),
       code: `T${pad2(i + 1)}`,
@@ -486,8 +486,8 @@
   ];
 
   const FDBK_TYPE_OPTIONS: SelectOption[] = [
-    { value: "note", code: "NOTE", label: "Note (LED Pad / Button)" },
-    { value: "cc", code: "CCAB", label: "CC (LED Ring / Meter)" },
+    { value: "note", code: "NOTE", label: "Note (Pad / Button / LED)" },
+    { value: "cc", code: "CCAB", label: "CC (Ring / Fader / Meter)" },
   ];
 
   const FDBK_MODE_OPTIONS: SelectOption[] = [
@@ -625,11 +625,11 @@
       const st = catalog?.sys_states.find(
         (s) => s.id === r.source.parameter_id,
       );
-      return `SYS · ${shortParamCode(r.source.parameter_id, st?.short)}`;
+      return `SYS:${shortParamCode(r.source.parameter_id, st?.short)}`;
     }
     const trk =
       r.source.track === "fx"
-        ? "FX"
+        ? "GFX"
         : r.source.track === "current"
           ? "CUR"
           : r.source.track === "auto"
@@ -638,7 +638,7 @@
     const p = paramById.get(r.source.parameter_id);
     const sec = shortSectionCode(p?.section);
     const par = shortParamCode(r.source.parameter_id, p?.short);
-    return `${trk} · ${sec} · ${par}`;
+    return `${trk}:${sec}:${par}`;
   }
 
   function formatRuleCardSource(r: FeedbackRule): string {
@@ -647,55 +647,54 @@
       const st = catalog?.sys_states.find(
         (s) => s.id === r.source.parameter_id,
       );
-      return `SYS: ${shortParamCode(r.source.parameter_id, st?.short)}`;
+      return `SYS:${shortParamCode(r.source.parameter_id, st?.short)}`;
     }
     const p = paramById.get(r.source.parameter_id);
     const secCode = shortSectionCode(p?.section);
     const parCode = shortParamCode(r.source.parameter_id, p?.short);
-    if (r.source.track === "fx") {
-      return `FX|${secCode}|${parCode}`;
-    }
     const trkCode =
-      r.source.track === "current"
-        ? "CUR"
-        : r.source.track === "auto"
-          ? "AUT"
-          : `T${r.source.track}`;
-    return `${trkCode}: ${secCode}: ${parCode}`;
+      r.source.track === "fx"
+        ? "GFX"
+        : r.source.track === "current"
+          ? "CUR"
+          : r.source.track === "auto"
+            ? "AUT"
+            : `T${pad2(Number(r.source.track))}`;
+    return `${trkCode}:${secCode}:${parCode}`;
   }
 
   function formatRuleCardDest(d: FeedbackDest): string {
-    const port = d.port ? String(d.port) : "*";
-    const type = d.type === "note" ? "N" : "CC";
-    const num = Number(d.number ?? 0);
-    const ch = Number(d.channel ?? 1);
+    const port = d.port ? `P${pad2(d.port)}` : "PXX";
+    const ch = `CH${pad2(Number(d.channel ?? 1))}`;
+    const type = d.type === "note" ? "NT" : "CC";
+    const num = pad2(Number(d.number ?? 0));
     const mode = (d.mode ?? "val").slice(0, 3).toUpperCase();
-    return `P${port} ${type}${num} ch${ch} [${mode}]`;
+    return `${port}:${ch}:${type}${num} [${mode}]`;
   }
 
   function formatDestShort(dst: FeedbackDest): string {
-    const port = dst.port ? `P${pad2(dst.port)}` : "NONE";
+    const port = dst.port ? `P${pad2(dst.port)}` : "PXX";
     const type = dst.type === "note" ? "NT" : "CC";
     const num = String(dst.number || 0).padStart(3, "0");
-    return `${port} · ${type}${num}`;
+    return `${port}:${type}${num}`;
   }
 
   function formatDestFull(dst: FeedbackDest): string {
-    const port = dst.port ? `P${pad2(dst.port)}` : "No Port";
-    const type = dst.type === "note" ? "Note" : "CC";
+    const port = dst.port ? `P${pad2(dst.port)}` : "PXX";
+    const type = dst.type === "note" ? "NT" : "CC";
     const ch = `CH${pad2(dst.channel || 1)}`;
     const num = String(dst.number || 0).padStart(3, "0");
     const mode =
       dst.mode === "value" ? "VAL" : dst.mode === "range" ? "RNG" : "GAT";
-    return `${port} · ${ch} · ${type} ${num} (${mode})`;
+    return `${port}:${ch}:${type}:${num} (${mode})`;
   }
 
   function formatMidiOutSummary(dst: FeedbackDest): string {
-    const port = dst.port ? `P${pad2(dst.port)}` : "NONE";
+    const port = dst.port ? `P${pad2(dst.port)}` : "PXX";
     const ch = `CH${pad2(dst.channel || 1)}`;
     const type = dst.type === "note" ? "NOTE" : "CCAB";
     const num = String(dst.number || 0).padStart(3, "0");
-    return `${port} · ${ch} · ${type} ${num}`;
+    return `${port}:${ch}:${type}:${num}`;
   }
 
   function formatShapingSummary(dst: FeedbackDest): string {
@@ -717,7 +716,7 @@
       label: formatDestFull(d),
     }));
     greipr.openSelect({
-      title: "LED TARGETS",
+      title: "TARGETS",
       value: String(selectedDestIdx),
       options,
       onSelect: (val) => {
@@ -782,7 +781,7 @@
     ),
     ["current", "CUR"],
     ["auto", "AUT"],
-    ["fx", "FX"],
+    ["fx", "GFX"],
     ["sys", "SYS"],
   ];
 
@@ -971,7 +970,7 @@
 
   const testLedState = $derived.by(() => {
     if (!draft || draft.dests.length === 0) {
-      return { enabled: false, reason: "Add an LED destination first" };
+      return { enabled: false, reason: "Add a destination first" };
     }
     const hasPort = draft.dests.some(
       (d) => d.port !== null && d.port !== undefined,
@@ -979,10 +978,10 @@
     if (!hasPort) {
       return {
         enabled: false,
-        reason: "Select a MIDI output port on an LED destination first",
+        reason: "Select a MIDI output port on a destination first",
       };
     }
-    return { enabled: true, reason: "Send test LED pulse to controller" };
+    return { enabled: true, reason: "Send test output pulse to controller" };
   });
 
   function handleRenameConfirm(val: string) {
@@ -1189,7 +1188,7 @@
 <div class="fdbk-shell" class:show-detail={mobileView === "detail"}>
   <!-- LEFT LIST: Unified 3-row Flush Subnav (Header + Filter + Batch Edit) -->
   <section class="list-pane">
-    <header class="subnav">
+    <header class="subnav" data-tour="fdbk-header">
       <!-- Row 1: Title (hold to expand tools) + Primary Actions -->
       <div class="subnav-primary">
         <div class="subnav-left">
@@ -1230,7 +1229,7 @@
             class="subnav-btn step-1"
             disabled={rules.length === 0}
             onclick={() => greipr.pushAllFeedback()}
-            title="Push all current LED states to controllers"
+            title="Push all current feedback states to controllers"
           >
             PUSH
           </button>
@@ -1337,7 +1336,7 @@
                   {/each}
                 {:else if filterCat === "cc"}
                   {#if availableCcNumbers.length === 0}
-                    <span class="filter-empty">NO CC LED RULES YET</span>
+                    <span class="filter-empty">NO CC RULES YET</span>
                   {:else}
                     {#each availableCcNumbers as num}
                       <button
@@ -1353,7 +1352,7 @@
                   {/if}
                 {:else if filterCat === "note"}
                   {#if availableNoteNumbers.length === 0}
-                    <span class="filter-empty">NO NOTE LED RULES YET</span>
+                    <span class="filter-empty">NO NOTE RULES YET</span>
                   {:else}
                     {#each availableNoteNumbers as num}
                       <button
@@ -1526,16 +1525,46 @@
                     {checked ? "✓" : ""}
                   </span>
                 {/if}
-                <div class="rule-src">
-                  <span class="src-code">
-                    {formatRuleCardSource(displayRule)}
-                  </span>
-                  <span class="arrow">→</span>
-                </div>
-                <div class="rule-dests">
-                  {#each displayDests as lbl, di (di)}
-                    <span class="dest-code truncate">{lbl}</span>
-                  {/each}
+                <div class="rule-content">
+                  {#if displayRule.name?.trim()}
+                    <div class="rule-name truncate">
+                      {displayRule.name.trim().toUpperCase()}
+                    </div>
+                    <div class="rule-route">
+                      <div class="rule-src">
+                        <span class="src-code">
+                          {formatRuleCardSource(displayRule)}
+                        </span>
+                        <span class="arrow">→</span>
+                      </div>
+                      <div class="rule-dests">
+                        {#each displayDests.slice(0, 4) as lbl, di (di)}
+                          <span class="dest-code truncate">{lbl}</span>
+                        {/each}
+                        {#if displayDests.length > 4}
+                          <span class="dest-more">
+                            +{displayDests.length - 4} MORE
+                          </span>
+                        {/if}
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="rule-src rule-src-head">
+                      <span class="src-code">
+                        {formatRuleCardSource(displayRule)}
+                      </span>
+                    </div>
+                    <div class="rule-dests">
+                      {#each displayDests.slice(0, 4) as lbl, di (di)}
+                        <span class="dest-code truncate">{lbl}</span>
+                      {/each}
+                      {#if displayDests.length > 4}
+                        <span class="dest-more">
+                          +{displayDests.length - 4} MORE
+                        </span>
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
                 {#if isEditing}
                   <div class="row-edit-meta" aria-hidden="true">
@@ -1584,16 +1613,46 @@
                 role="status"
                 aria-label="New feedback rule draft"
               >
-                <div class="rule-src">
-                  <span class="src-code">{formatRuleCardSource(draft)}</span>
-                  <span class="arrow">→</span>
-                </div>
-                <div class="rule-dests">
-                  {#each draft.dests as dst, di (di)}
-                    <span class="dest-code truncate">
-                      {formatRuleCardDest(dst)}
-                    </span>
-                  {/each}
+                <div class="rule-content">
+                  {#if draft.name?.trim()}
+                    <div class="rule-name truncate">
+                      {draft.name.trim().toUpperCase()}
+                    </div>
+                    <div class="rule-route">
+                      <div class="rule-src">
+                        <span class="src-code">{formatRuleCardSource(draft)}</span>
+                        <span class="arrow">→</span>
+                      </div>
+                      <div class="rule-dests">
+                        {#each draft.dests.slice(0, 4) as dst, di (di)}
+                          <span class="dest-code truncate">
+                            {formatRuleCardDest(dst)}
+                          </span>
+                        {/each}
+                        {#if draft.dests.length > 4}
+                          <span class="dest-more">
+                            +{draft.dests.length - 4} MORE
+                          </span>
+                        {/if}
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="rule-src rule-src-head">
+                      <span class="src-code">{formatRuleCardSource(draft)}</span>
+                    </div>
+                    <div class="rule-dests">
+                      {#each draft.dests.slice(0, 4) as dst, di (di)}
+                        <span class="dest-code truncate">
+                          {formatRuleCardDest(dst)}
+                        </span>
+                      {/each}
+                      {#if draft.dests.length > 4}
+                        <span class="dest-more">
+                          +{draft.dests.length - 4} MORE
+                        </span>
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
                 <div class="row-edit-meta" aria-hidden="true">
                   <span class="row-draft-badge">DRAFT</span>
@@ -1613,18 +1672,18 @@
     {#if !draft}
       <div class="empty-detail">
         <div class="empty-title">SELECT OR CREATE A FEEDBACK RULE</div>
-        <button type="button" class="primary" onclick={startNewRule}>
+        <button type="button" class="empty-cta-btn" onclick={startNewRule}>
           + NEW RULE
         </button>
       </div>
     {:else if renameOpen}
       <OrthoKeyboard
-        title="RENAME FEEDBACK RULE"
-        subtitle={draft.name
-          ? `CURRENT: ${draft.name.toUpperCase()}`
-          : "LEAVE EMPTY FOR AUTO NAME"}
+        title={draft.name.trim() ? "RENAME FEEDBACK RULE" : "NAME FEEDBACK RULE"}
+        subtitle={draft.name.trim()
+          ? `CURRENT: ${draft.name.trim().toUpperCase()} · CLR + OK TO REMOVE`
+          : "OPTIONAL — LEAVE EMPTY"}
         initialValue={(draft.name || "").toUpperCase()}
-        placeholder="AUTO NAME..."
+        placeholder="RULE NAME..."
         allowEmpty={true}
         confirmLabel="OK"
         onConfirm={handleRenameConfirm}
@@ -1660,19 +1719,24 @@
               type="button"
               class="name-trigger"
               onclick={() => (renameOpen = true)}
-              title="Tap to rename feedback rule"
+              title={draft.name.trim()
+                ? "Tap to rename feedback rule"
+                : "Tap to name feedback rule"}
             >
-              <span class="subnav-title truncate">
-                {draft.name ||
-                  (draftIsNew
-                    ? "NEW RULE"
-                    : `F${(draftIndex ?? 0) + 1}`)}{#if draftDirty}<span
-                    class="dirty-star"
-                  >
-                    *
-                  </span>{/if}
-              </span>
-              <span class="rename-glyph" aria-hidden="true">RENAME</span>
+              {#if draft.name.trim()}
+                <span class="subnav-title truncate">
+                  {draft.name.trim().toUpperCase()}{#if draftDirty}<span
+                      class="dirty-star"
+                    >
+                      *
+                    </span>{/if}
+                </span>
+                <span class="rename-glyph" aria-hidden="true">RENAME</span>
+              {:else}
+                <span class="subnav-title name-placeholder truncate">
+                  TAP TO NAME{#if draftDirty}<span class="dirty-star">*</span>{/if}
+                </span>
+              {/if}
             </button>
           </div>
           <div class="subnav-actions">
@@ -1863,7 +1927,7 @@
                     class="dest-nav-btn"
                     disabled={selectedDestIdx <= 0}
                     onclick={() => stepDestTo(selectedDestIdx - 1)}
-                    aria-label="Previous LED target"
+                    aria-label="Previous target"
                   >
                     ◂
                   </button>
@@ -1877,7 +1941,7 @@
                     onpointercancel={onDestPointerEnd}
                     onclick={onDestCenterClick}
                     oncontextmenu={(e) => e.preventDefault()}
-                    title="Tap for LED targets list • Swipe left/right to switch"
+                    title="Tap for targets list • Swipe left/right to switch"
                   >
                     {#key destSlideKey}
                       <span
@@ -1911,7 +1975,7 @@
                     class="dest-nav-btn"
                     disabled={selectedDestIdx >= draft.dests.length - 1}
                     onclick={() => stepDestTo(selectedDestIdx + 1)}
-                    aria-label="Next LED target"
+                    aria-label="Next target"
                   >
                     ▸
                   </button>
@@ -1921,8 +1985,8 @@
                       type="button"
                       class="dest-strip-act act-del"
                       onclick={() => removeDest(selectedDestIdx)}
-                      title="Remove current LED target"
-                      aria-label="Remove current LED target"
+                      title="Remove current target"
+                      aria-label="Remove current target"
                     >
                       −
                     </button>
@@ -1932,8 +1996,8 @@
                     type="button"
                     class="dest-strip-act act-add"
                     onclick={addDest}
-                    title="Add LED target"
-                    aria-label="Add LED target"
+                    title="Add target"
+                    aria-label="Add target"
                   >
                     +
                   </button>
@@ -2054,14 +2118,14 @@
                               class:pulse-amber={learn?.active &&
                                 learn.mode === "fdbk_dst"}
                               onclick={() => toggleLearn("fdbk_dst")}
-                              title="Learn LED output from MIDI controller"
+                              title="Learn output from MIDI controller"
                             >
                               {#if learn?.active && learn.mode === "fdbk_dst"}
                                 <span class="learn-main">PRESS</span>
                                 <span class="learn-sub">ESC</span>
                               {:else}
                                 <span class="learn-main">LEARN</span>
-                                <span class="learn-sub">LED</span>
+                                <span class="learn-sub">OUT</span>
                               {/if}
                             </button>
                           </div>
@@ -2253,28 +2317,30 @@
                               {/if}
                             </div>
 
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={Boolean(activeDest.invert)}
-                              class="toggle-row"
-                              class:on={Boolean(activeDest.invert)}
-                              onclick={() =>
-                                touchDraft(
-                                  (d) =>
-                                    (d.dests[selectedDestIdx].invert =
-                                      !d.dests[selectedDestIdx].invert),
-                                )}
-                            >
-                              <span class="toggle-label">INVERT LED</span>
-                              <span
-                                class="toggle-track"
+                            {#if activeDest.mode === "range"}
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={Boolean(activeDest.invert)}
+                                class="toggle-row"
                                 class:on={Boolean(activeDest.invert)}
-                                aria-hidden="true"
+                                onclick={() =>
+                                  touchDraft(
+                                    (d) =>
+                                      (d.dests[selectedDestIdx].invert =
+                                        !d.dests[selectedDestIdx].invert),
+                                  )}
                               >
-                                <span class="toggle-thumb"></span>
-                              </span>
-                            </button>
+                                <span class="toggle-label">INVERT RANGE</span>
+                                <span
+                                  class="toggle-track"
+                                  class:on={Boolean(activeDest.invert)}
+                                  aria-hidden="true"
+                                >
+                                  <span class="toggle-thumb"></span>
+                                </span>
+                              </button>
+                            {/if}
                           </div>
                         </div>
                       {/if}
@@ -2296,7 +2362,7 @@
                       activeDest?.mode === "range" ? activeDest.min : srcMax,
                     )}
                 >
-                  <span>TEST LED</span>
+                  <span>TEST OUT</span>
                   <span class="test-led-sub">PULSE</span>
                 </button>
               </div>
@@ -2349,15 +2415,14 @@
 
 <style>
   .fdbk-shell {
-    --subnav-btn-w: 76px;
     height: 100%;
     display: flex;
     overflow: hidden;
   }
 
-  @media (max-width: 440px), (orientation: landscape) and (max-width: 1240px) {
+  @media (max-width: 440px), (orientation: landscape) and (max-width: 900px) {
     .fdbk-shell {
-      --subnav-btn-w: 66px;
+      --subnav-btn-w: var(--subnav-btn-w-sm);
     }
   }
 
@@ -2414,8 +2479,8 @@
         color-mix(in srgb, var(--section-accent) 18%, transparent) 1px,
         transparent 1px
       );
-      background-size: 16px 16px;
-      background-position: 8px 8px;
+      background-size: var(--empty-grid) var(--empty-grid);
+      background-position: calc(var(--empty-grid) / 2) calc(var(--empty-grid) / 2);
     }
   }
 
@@ -2430,10 +2495,10 @@
       flex: 1 1 0;
       width: 50%;
       min-width: 0;
+      border-left: 1px solid var(--surface-hairline);
     }
 
     .detail-pane {
-      border-left: 1px solid var(--surface-hairline);
       background-color: color-mix(
         in srgb,
         var(--surface-panel) 48%,
@@ -2444,12 +2509,12 @@
         color-mix(in srgb, var(--section-accent) 18%, transparent) 1px,
         transparent 1px
       );
-      background-size: 16px 16px;
-      background-position: 8px 8px;
+      background-size: var(--empty-grid) var(--empty-grid);
+      background-position: calc(var(--empty-grid) / 2) calc(var(--empty-grid) / 2);
     }
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 1280px) {
     .list-pane {
       flex: 0 0 auto;
       width: clamp(396px, 36%, 460px);
@@ -2463,7 +2528,6 @@
 
   /* Unified Flush Level-2 Subnav (amber theme steps, equal 44px rows, fixed action widths) */
   .subnav {
-    --subnav-row-h: 44px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -2497,9 +2561,9 @@
   }
 
   .subnav-title {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
   }
 
@@ -2527,9 +2591,11 @@
     gap: 8px;
   }
 
-  :global(.subnav-title-hold:hover:not(:disabled)) {
-    background: rgba(255, 255, 255, 0.04);
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    :global(.subnav-title-hold:hover:not(:disabled)) {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: transparent;
+    }
   }
 
   :global(.subnav-title-hold:active:not(:disabled)) {
@@ -2547,15 +2613,15 @@
     padding: 1px 5px;
     background: var(--section-accent);
     color: var(--section-on-accent);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     line-height: 1.2;
     flex-shrink: 0;
   }
 
   .hdr-chevron {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
     line-height: 1;
     flex-shrink: 0;
@@ -2578,7 +2644,9 @@
   .subnav-actions {
     display: flex;
     align-items: stretch;
-    gap: 0;
+    gap: 1px;
+    padding-left: 1px;
+    background: var(--bg-0);
     flex-shrink: 0;
   }
 
@@ -2589,9 +2657,9 @@
     padding: 0 4px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--fg-0);
     white-space: nowrap;
     flex-shrink: 0;
@@ -2599,25 +2667,29 @@
 
   @media (max-width: 440px), (orientation: landscape) and (max-width: 900px) {
     .subnav-btn {
-      font-size: 10px;
-      letter-spacing: 0.03em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
     }
   }
 
-  .subnav-btn:hover:not(:disabled) {
-    filter: brightness(1.14);
+  @media (hover: hover) and (pointer: fine) {
+    .subnav-btn:hover:not(:disabled) {
+      filter: brightness(1.14);
+    }
   }
 
   .subnav-back-always {
-    width: 44px;
+    width: var(--subnav-row-h);
     padding: 0;
     background: #181818;
+    border-right: 1px solid var(--bg-0);
     flex-shrink: 0;
   }
 
   .detail-lead-btn {
     width: var(--subnav-btn-w);
     background: #181818;
+    border-right: 1px solid var(--bg-0);
     color: var(--fg-1);
     font-weight: 800;
   }
@@ -2628,7 +2700,7 @@
   }
 
   .subnav-btn.svc-save {
-    background: var(--accent-amber);
+    background: var(--btn-amber-bg);
     color: #000000;
     font-weight: 800;
   }
@@ -2644,7 +2716,7 @@
   }
 
   .subnav-btn.svc-accent {
-    background: var(--section-accent);
+    background: var(--btn-accent-bg);
     color: var(--section-on-accent);
     font-weight: 800;
   }
@@ -2660,7 +2732,6 @@
     padding: 0;
     background: var(--surface-panel);
     border-top: 1px solid var(--bg-0);
-    border-left: 3px solid var(--section-accent);
     display: flex;
     align-items: stretch;
     justify-content: space-between;
@@ -2680,9 +2751,9 @@
     display: inline-flex;
     align-items: center;
     padding: 0 12px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -2698,22 +2769,36 @@
     gap: 6px;
   }
 
-  .name-trigger:hover {
-    background: rgba(255, 255, 255, 0.05);
+  @media (hover: hover) and (pointer: fine) {
+    .name-trigger:hover {
+      background: rgba(255, 255, 255, 0.05);
+    }
   }
 
-  .name-trigger:hover .rename-glyph {
-    color: var(--fg-0);
-    background: rgba(255, 255, 255, 0.1);
+  @media (hover: hover) and (pointer: fine) {
+    .name-trigger:hover .rename-glyph {
+      color: var(--fg-0);
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .name-trigger:hover .name-placeholder {
+      color: var(--fg-1);
+    }
+  }
+
+  .name-placeholder {
+    color: var(--fg-2);
+    font-weight: 700;
+    transition: color 0.12s ease;
   }
 
   .rename-glyph {
     margin-left: auto;
     padding: 2px 6px;
     background: rgba(255, 255, 255, 0.05);
-    font-size: 9.5px;
+    font-size: var(--text-2xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
     line-height: 1.2;
     flex-shrink: 0;
@@ -2732,7 +2817,6 @@
     padding: 0;
     background: var(--surface-card);
     border-top: 1px solid var(--bg-0);
-    border-left: 3px solid var(--section-accent);
     display: flex;
     align-items: stretch;
     gap: 0;
@@ -2769,9 +2853,9 @@
   }
 
   .filter-label {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -2789,9 +2873,9 @@
     min-height: var(--subnav-row-h);
     height: 100%;
     padding: 0 4px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--fg-0);
     white-space: nowrap;
     flex-shrink: 0;
@@ -2799,13 +2883,15 @@
 
   @media (max-width: 440px) {
     .filter-act-btn {
-      font-size: 10px;
-      letter-spacing: 0.03em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
     }
   }
 
-  .filter-act-btn:hover:not(:disabled) {
-    filter: brightness(1.14);
+  @media (hover: hover) and (pointer: fine) {
+    .filter-act-btn:hover:not(:disabled) {
+      filter: brightness(1.14);
+    }
   }
 
   .filter-act-btn.fstep-1 {
@@ -2822,15 +2908,17 @@
     border-radius: 0;
     min-height: 26px;
     padding: 2px 7px;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.04em;
     color: var(--fg-0);
     gap: 4px;
   }
 
-  .active-chip:hover {
-    filter: brightness(1.2);
+  @media (hover: hover) and (pointer: fine) {
+    .active-chip:hover {
+      filter: brightness(1.2);
+    }
   }
 
   .chip-x {
@@ -2839,9 +2927,9 @@
   }
 
   .filter-empty {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
   }
 
   .picker-cats {
@@ -2863,9 +2951,9 @@
     border-radius: 0;
     min-height: var(--subnav-row-h);
     padding: 0 10px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 600;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
     flex-shrink: 0;
   }
@@ -2884,9 +2972,9 @@
     border-radius: 0;
     min-height: var(--subnav-row-h);
     padding: 0 4px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--section-on-accent);
     flex-shrink: 0;
   }
@@ -2913,14 +3001,16 @@
     min-height: 30px;
     min-width: 28px;
     padding: 2px 7px;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
     color: var(--fg-1);
   }
 
-  .val-chip:hover {
-    background: #222222;
-    color: var(--fg-0);
+  @media (hover: hover) and (pointer: fine) {
+    .val-chip:hover {
+      background: #222222;
+      color: var(--fg-0);
+    }
   }
 
   .val-chip.selected {
@@ -2931,9 +3021,9 @@
   .hud-legend {
     flex-shrink: 0;
     padding: 0 2px 2px;
-    font-size: 10.5px;
+    font-size: var(--text-xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: color-mix(in srgb, var(--fg-2) 68%, var(--stage-bg));
     white-space: nowrap;
     overflow: hidden;
@@ -3028,8 +3118,10 @@
     cursor: pointer;
   }
 
-  .led-bypass-btn:hover {
-    background: rgba(255, 255, 255, 0.05);
+  @media (hover: hover) and (pointer: fine) {
+    .led-bypass-btn:hover {
+      background: rgba(255, 255, 255, 0.05);
+    }
   }
 
   .led-bypass-btn:active {
@@ -3064,14 +3156,39 @@
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    padding: 10px 10px 10px 4px;
+    padding: 9px 10px 9px 4px;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     cursor: pointer;
     user-select: none;
     touch-action: pan-y;
     transition: opacity 0.14s ease;
+  }
+
+  .rule-content {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .rule-name {
+    font-size: var(--text-sm);
+    font-weight: 800;
+    line-height: 1.25;
+    letter-spacing: 0.06em;
+    color: var(--fg-0);
+  }
+
+  .rule-route {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
   }
 
   .rule-row.draft-card-row {
@@ -3094,14 +3211,14 @@
     border-radius: var(--radius-xs);
     background: var(--accent-amber);
     color: #000000;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     line-height: 1.3;
   }
 
   .row-edit-arrow {
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 900;
     line-height: 1;
     color: var(--section-accent);
@@ -3141,9 +3258,9 @@
     padding: 0 6px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     white-space: nowrap;
   }
 
@@ -3180,7 +3297,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
     color: var(--section-on-accent);
     margin-top: 1px;
@@ -3197,15 +3314,29 @@
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
+    gap: 6px;
+    font-size: var(--text-sm);
     line-height: 1.5;
     white-space: nowrap;
   }
 
-  .src-code {
+  .rule-src-head {
+    line-height: 1.25;
+  }
+
+  .rule-src-head .src-code {
     font-weight: 800;
     color: var(--fg-0);
+    letter-spacing: 0.06em;
+  }
+
+  .src-code {
+    font-weight: 700;
+    color: var(--fg-1);
+  }
+
+  .arrow {
+    color: var(--fg-3);
   }
 
   .rule-dests {
@@ -3214,14 +3345,25 @@
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
   }
 
   .dest-code {
-    font-size: 11px;
+    font-size: var(--text-sm);
     line-height: 1.5;
-    color: var(--fg-1);
+    color: var(--fg-2);
+    max-width: 100%;
+  }
+
+  .dest-more {
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    font-weight: 700;
+    color: var(--section-accent);
+    letter-spacing: 0.06em;
+    white-space: nowrap;
   }
 
   .arrow {
@@ -3237,10 +3379,9 @@
   }
 
   .inspector-grid {
-    --inspector-row-h: 48px;
     display: grid;
     grid-template-columns: 1fr;
-    gap: 8px;
+    gap: var(--sp-2);
   }
 
   .surface-block {
@@ -3298,11 +3439,18 @@
     min-height: 96px;
   }
 
-  .surface-src .surface-rail-btn:hover:not(:disabled),
   .surface-src .surface-rail-btn.open {
     background: #191919;
     border-color: var(--bg-0);
     color: var(--fg-0);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .surface-src .surface-rail-btn:hover:not(:disabled) {
+      background: #191919;
+      border-color: var(--bg-0);
+      color: var(--fg-0);
+    }
   }
 
   .surface-dest .surface-rail {
@@ -3311,16 +3459,23 @@
     min-height: 136px;
   }
 
-  .surface-dest .surface-rail-btn:hover:not(:disabled),
   .surface-dest .surface-rail-btn.open {
     background: color-mix(in srgb, var(--section-accent) 20%, var(--section-bg));
     border-color: var(--bg-0);
     color: #ffffff;
   }
 
+  @media (hover: hover) and (pointer: fine) {
+    .surface-dest .surface-rail-btn:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--section-accent) 20%, var(--section-bg));
+      border-color: var(--bg-0);
+      color: #ffffff;
+    }
+  }
+
   .surface-rail-label {
     writing-mode: vertical-rl;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 900;
     letter-spacing: 0.24em;
     text-transform: uppercase;
@@ -3366,7 +3521,7 @@
     border-top: 1px solid var(--bg-0);
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 1280px) {
     .collapse-pair {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3403,18 +3558,22 @@
     transition: background 0.12s ease;
   }
 
-  .collapse-head:hover:not(.desktop-static) {
-    background: var(--surface-control);
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .collapse-head:hover:not(.desktop-static) {
+      background: var(--surface-control);
+      border-color: transparent;
+    }
   }
 
   .collapse-head.desktop-static {
     cursor: default;
   }
 
-  .collapse-head.desktop-static:hover {
-    background: var(--surface-card);
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .collapse-head.desktop-static:hover {
+      background: var(--surface-card);
+      border-color: transparent;
+    }
   }
 
   .collapse-head:active {
@@ -3422,7 +3581,7 @@
   }
 
   .collapse-title {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
     letter-spacing: 0.14em;
     color: var(--fg-0);
@@ -3438,9 +3597,9 @@
   }
 
   .collapse-summary {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
     text-align: right;
     min-width: 0;
@@ -3508,7 +3667,7 @@
     max-width: 100%;
     font-size: clamp(16px, 14.5cqi, 32px);
     font-weight: 900;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     line-height: 1;
     color: var(--accent-cyan);
   }
@@ -3517,7 +3676,7 @@
     max-width: 100%;
     font-size: clamp(8px, 4.6cqi, 11px);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     color: var(--fg-2);
     text-transform: uppercase;
     line-height: 1;
@@ -3546,9 +3705,11 @@
     line-height: 1;
   }
 
-  .learn-center-btn:hover:not(:disabled) {
-    background: #3a3406;
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .learn-center-btn:hover:not(:disabled) {
+      background: #3a3406;
+      border-color: transparent;
+    }
   }
 
   .learn-center-btn:active:not(:disabled) {
@@ -3561,15 +3722,15 @@
   }
 
   .learn-main {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
   }
 
   .learn-sub {
-    font-size: 9px;
+    font-size: var(--text-2xs);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     opacity: 0.75;
   }
 
@@ -3591,14 +3752,16 @@
     background: #1b1b1b;
     border: none;
     border-radius: 0;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
     color: var(--fg-1);
   }
 
-  .dest-nav-btn:hover:not(:disabled) {
-    background: #262626;
-    color: var(--fg-0);
+  @media (hover: hover) and (pointer: fine) {
+    .dest-nav-btn:hover:not(:disabled) {
+      background: #262626;
+      color: var(--fg-0);
+    }
   }
 
   .dest-nav-btn:active:not(:disabled) {
@@ -3639,12 +3802,16 @@
     pointer-events: none;
   }
 
-  .dest-center-btn:hover {
-    background: var(--surface-control-hover);
+  @media (hover: hover) and (pointer: fine) {
+    .dest-center-btn:hover {
+      background: var(--surface-control-hover);
+    }
   }
 
-  .dest-center-btn:hover::after {
-    border-color: transparent transparent var(--section-accent) transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .dest-center-btn:hover::after {
+      border-color: transparent transparent var(--section-accent) transparent;
+    }
   }
 
   .dest-center-btn:active {
@@ -3669,9 +3836,9 @@
   }
 
   .dest-center-val {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
     line-height: 1.15;
     min-width: 0;
@@ -3700,9 +3867,9 @@
   }
 
   .dest-center-count {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--section-accent);
     line-height: 1;
     flex-shrink: 0;
@@ -3710,9 +3877,9 @@
 
   .dest-center-sub {
     max-width: 100%;
-    font-size: 10.5px;
+    font-size: var(--text-xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
     line-height: 1.1;
   }
@@ -3725,7 +3892,7 @@
     flex-shrink: 0;
     border: none;
     border-radius: 0;
-    font-size: 16px;
+    font-size: var(--text-lg);
     font-weight: 800;
     line-height: 1;
   }
@@ -3740,8 +3907,10 @@
     color: var(--section-accent);
   }
 
-  .dest-strip-act.act-add:hover {
-    background: #262626;
+  @media (hover: hover) and (pointer: fine) {
+    .dest-strip-act.act-add:hover {
+      background: #262626;
+    }
   }
 
   .dest-strip-act.act-del {
@@ -3749,8 +3918,10 @@
     color: #ff8a8f;
   }
 
-  .dest-strip-act.act-del:hover {
-    background: #4a0c10;
+  @media (hover: hover) and (pointer: fine) {
+    .dest-strip-act.act-del:hover {
+      background: #4a0c10;
+    }
   }
 
   .shaping-stack {
@@ -3775,8 +3946,10 @@
     transition: background 0.12s ease;
   }
 
-  .toggle-row:hover {
-    background: var(--surface-control);
+  @media (hover: hover) and (pointer: fine) {
+    .toggle-row:hover {
+      background: var(--surface-control);
+    }
   }
 
   .toggle-row:active {
@@ -3788,9 +3961,9 @@
   }
 
   .toggle-label {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     color: var(--fg-1);
     text-transform: uppercase;
   }
@@ -3802,7 +3975,7 @@
   .toggle-track {
     width: 44px;
     height: 24px;
-    border-radius: 999px;
+    border-radius: 0;
     background: #242424;
     padding: 3px;
     display: inline-flex;
@@ -3818,7 +3991,7 @@
   .toggle-thumb {
     width: 18px;
     height: 18px;
-    border-radius: 50%;
+    border-radius: 0;
     background: var(--fg-2);
     transition:
       transform 0.15s ease,
@@ -3841,7 +4014,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
     letter-spacing: 0.12em;
     color: var(--section-accent);
@@ -3849,8 +4022,10 @@
     transition: background 0.12s ease;
   }
 
-  .test-led-row:hover:not(:disabled) {
-    background: #222222;
+  @media (hover: hover) and (pointer: fine) {
+    .test-led-row:hover:not(:disabled) {
+      background: #222222;
+    }
   }
 
   .test-led-row:active:not(:disabled) {
@@ -3860,9 +4035,9 @@
   }
 
   .test-led-sub {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     opacity: 0.72;
   }
 
@@ -3881,11 +4056,81 @@
     height: 100%;
   }
 
+  .empty-detail {
+    --empty-bg: color-mix(in srgb, var(--surface-panel) 48%, var(--stage-bg));
+    --empty-fade: calc(var(--empty-grid) * 3);
+    position: relative;
+    width: 100%;
+    padding: var(--empty-grid) 0;
+    gap: var(--empty-grid);
+    background-color: var(--empty-bg);
+    background-image: radial-gradient(
+      circle,
+      color-mix(in srgb, var(--section-accent) 18%, transparent) 1px,
+      transparent 1px
+    );
+    background-size: var(--empty-grid) var(--empty-grid);
+    background-position: 50% 50%;
+  }
+
+  .empty-detail::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to bottom, var(--empty-bg) 0%, transparent var(--empty-fade)),
+      linear-gradient(to top, var(--empty-bg) 0%, transparent var(--empty-fade)),
+      linear-gradient(to right, var(--empty-bg) 0%, transparent var(--empty-fade)),
+      linear-gradient(to left, var(--empty-bg) 0%, transparent var(--empty-fade));
+  }
+
   .empty-title {
-    font-size: 13px;
-    font-weight: 700;
-    color: var(--fg-1);
-    letter-spacing: 0.08em;
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(var(--empty-grid) * 19);
+    max-width: 100%;
+    height: var(--empty-grid);
+    line-height: var(--empty-grid);
+    background: var(--empty-bg);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    color: var(--fg-2);
+    letter-spacing: 0.1em;
+    white-space: nowrap;
+  }
+
+  .empty-cta-btn {
+    position: relative;
+    z-index: 1;
+    width: calc(var(--empty-grid) * 11);
+    height: calc(var(--empty-grid) * 3);
+    min-height: calc(var(--empty-grid) * 3);
+    padding: 0 var(--empty-grid);
+    border: none;
+    border-radius: 0;
+    background: var(--btn-accent-bg);
+    color: var(--section-on-accent);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .empty-cta-btn:hover:not(:disabled) {
+      background: var(--btn-accent-bg);
+      border-color: transparent;
+      filter: brightness(1.12);
+    }
+  }
+
+  .empty-cta-btn:active:not(:disabled) {
+    transform: none;
+    filter: brightness(1.18);
   }
 
   .truncate {

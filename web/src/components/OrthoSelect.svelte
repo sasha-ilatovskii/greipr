@@ -97,8 +97,10 @@
     background: #181818;
   }
 
-  .select-item:hover:not(:disabled) {
-    background: #222222;
+  @media (hover: hover) and (pointer: fine) {
+    .select-item:hover:not(:disabled) {
+      background: #222222;
+    }
   }
 
   .select-item:active:not(:disabled) {
@@ -113,9 +115,9 @@
 
   .opt-code {
     min-width: 58px;
-    font-size: 16px;
+    font-size: var(--text-lg);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--section-accent);
     flex-shrink: 0;
   }
@@ -127,9 +129,9 @@
   .opt-label {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 14px;
+    font-size: var(--text-md);
     font-weight: 700;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.05em;
     color: var(--fg-0);
   }
 
@@ -146,13 +148,15 @@
     margin-top: auto;
   }
 
-  .select-back:hover:not(:disabled) {
-    background: #181818 !important;
-    color: var(--fg-0);
+  @media (hover: hover) and (pointer: fine) {
+    .select-back:hover:not(:disabled) {
+      background: #181818 !important;
+      color: var(--fg-0);
+    }
   }
 
   .back-label {
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
     letter-spacing: 0.12em;
   }

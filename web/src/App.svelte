@@ -13,6 +13,9 @@
   import FdbkScreen from "@/screens/FdbkScreen.svelte";
   import PrflScreen from "@/screens/PrflScreen.svelte";
   import SettingsDrawer from "@/screens/SettingsDrawer.svelte";
+  import ManualScreen from "@/screens/ManualScreen.svelte";
+  import OnboardingTour from "@/components/OnboardingTour.svelte";
+  import DitheredTabGlow from "@/components/DitheredTabGlow.svelte";
 
   const TABS: Array<{
     id: NavTab;
@@ -28,10 +31,10 @@
   const armed = $derived(snap?.config.armed ?? true);
   const diagIssueCount = $derived(snap?.diagnostics.issues?.length ?? 0);
   const profilesOpen = $derived(
-    !greipr.settingsOpen && greipr.activeTab === "PRFL",
+    !greipr.settingsOpen && !greipr.manualOpen && greipr.activeTab === "PRFL",
   );
   const activeSection = $derived(
-    greipr.settingsOpen
+    greipr.settingsOpen || greipr.manualOpen
       ? "neutral"
       : greipr.activeTab === "CTRL"
         ? "cntr"
@@ -46,8 +49,10 @@
       ? window.matchMedia("(orientation: landscape)").matches
       : false,
   );
+  const showTopBar = $derived(!greipr.manualOpen);
   const showBottomBar = $derived(
-    isLandscape || !greipr.hideBottomBar || greipr.settingsOpen,
+    !greipr.manualOpen &&
+      (isLandscape || !greipr.hideBottomBar || greipr.settingsOpen),
   );
 
   function onKeydown(e: KeyboardEvent) {
@@ -59,6 +64,8 @@
       else if (greipr.numpad) greipr.closeNumpad();
       else if (greipr.selectPicker) greipr.closeSelect();
       else if (snap?.learn.active) greipr.stopLearn();
+      else if (greipr.tourActive) greipr.finishTour(true);
+      else if (greipr.manualOpen) greipr.closeManual();
       else if (greipr.settingsOpen) greipr.toggleSettings();
       return;
     }
@@ -96,7 +103,8 @@
 
 <div class="app-shell" data-section={activeSection}>
   <!-- TOP BAR: Profiles button (left) + SYNC / ARMD / STNG (right) -->
-  <header class="topbar">
+  {#if showTopBar}
+    <header class="topbar" data-tour="topbar">
     <button
       type="button"
       class="profiles-top-btn"
@@ -125,7 +133,7 @@
 
       <HoldButton
         class="top-action arm-btn {armed ? 'is-armed' : 'is-safe'}"
-        holdMs={800}
+        holdMs={1000}
         onTrigger={() => greipr.setArmed(!armed)}
         onTap={() =>
           greipr.showToast("Hold to toggle ARMD / SAFE", "info", 1400)}
@@ -137,6 +145,7 @@
       <button
         type="button"
         class="top-action stng-btn"
+        data-tour="stng-btn"
         class:active-stng={greipr.settingsOpen}
         class:has-warn={!greipr.settingsOpen &&
           (diagIssueCount > 0 ||
@@ -154,6 +163,7 @@
       </button>
     </div>
   </header>
+  {/if}
 
   <!-- BODY STAGE (Workspace + Bottom Bar; overlays like OrthoNumpad cover both!) -->
   <div class="body-stage">
@@ -168,6 +178,8 @@
         <div class="boot-state">
           <div class="boot-title">LOADING GREIPR WASM CORE...</div>
         </div>
+      {:else if greipr.manualOpen}
+        <ManualScreen />
       {:else if greipr.settingsOpen}
         <SettingsDrawer />
       {:else if greipr.activeTab === "LIVE"}
@@ -186,12 +198,16 @@
       <div class="bottom-dock">
         <nav class="bottom-bar" aria-label="Primary navigation">
           {#each TABS as t}
+            {@const active = !greipr.settingsOpen &&
+              !greipr.manualOpen && greipr.activeTab === t.id}
             <button
               type="button"
               class="bottom-btn tab-{t.theme}"
-              class:active={!greipr.settingsOpen && greipr.activeTab === t.id}
+              data-tour="tab-{t.id}"
+              class:active
               onclick={() => greipr.setTab(t.id)}
             >
+              <DitheredTabGlow {active} landscape={isLandscape} />
               <span class="bottom-btn-lbl">{t.label}</span>
             </button>
           {/each}
@@ -204,6 +220,7 @@
       <button
         type="button"
         class="toast-overlay {greipr.toast.tone}"
+        class:full-bleed={!showBottomBar}
         aria-label="Dismiss notification"
         onclick={() => greipr.dismissToast()}
         transition:fly={{ y: 64, duration: 210, opacity: 1, easing: cubicOut }}
@@ -252,6 +269,9 @@
     active={snap?.sync.active ?? false}
     status={snap?.sync.status ?? ""}
   />
+  {#if greipr.tourActive}
+    <OnboardingTour />
+  {/if}
 </div>
 
 <style>
@@ -271,6 +291,7 @@
     --section-bg: var(--sec-cntr-bg);
     --section-tint: var(--sec-cntr-tint);
     --section-border: var(--sec-cntr-border);
+    --btn-accent-bg: color-mix(in srgb, var(--sec-cntr-accent) 82%, #000000);
     --topbar-seam: var(--sec-cntr-accent);
     --stage-bg: #030814;
     --surface-panel: #081122;
@@ -286,6 +307,7 @@
     --section-bg: var(--sec-fdbk-bg);
     --section-tint: var(--sec-fdbk-tint);
     --section-border: var(--sec-fdbk-border);
+    --btn-accent-bg: color-mix(in srgb, var(--sec-fdbk-accent) 84%, #000000);
     --topbar-seam: var(--sec-fdbk-accent);
     --stage-bg: #110703;
     --surface-panel: #1b0d06;
@@ -301,6 +323,7 @@
     --section-bg: var(--sec-live-bg);
     --section-tint: var(--sec-live-tint);
     --section-border: var(--sec-live-border);
+    --btn-accent-bg: color-mix(in srgb, var(--sec-live-accent) 78%, #000000);
     --topbar-seam: var(--sec-live-accent);
     --stage-bg: #070b02;
     --surface-panel: #0e1504;
@@ -314,17 +337,17 @@
     flex-shrink: 0;
     min-height: var(--topbar-h);
     padding: env(safe-area-inset-top, 0px) 0 0 0;
-    background: #111111;
+    background: var(--bg-0);
     border-bottom: 2px solid var(--topbar-seam);
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) repeat(3, var(--subnav-btn-w));
     align-items: stretch;
     gap: 1px;
   }
 
-  @media (orientation: portrait) {
+  @media (max-width: 440px) {
     .topbar {
-      grid-template-columns: 3fr 1fr 1fr 1fr;
+      --subnav-btn-w: var(--subnav-btn-w-sm);
     }
   }
 
@@ -345,17 +368,19 @@
     text-align: left;
   }
 
-  .profiles-top-btn:hover {
-    background: #191919;
+  @media (hover: hover) and (pointer: fine) {
+    .profiles-top-btn:hover {
+      background: #191919;
+    }
   }
 
   .profiles-top-btn.active-prfl {
-    background: var(--fg-0);
+    background: var(--btn-white-bg);
     color: var(--bg-0);
   }
 
   .profiles-btn-title {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
     letter-spacing: 0.12em;
     color: var(--fg-2);
@@ -372,7 +397,7 @@
     font-weight: 800;
     color: var(--fg-0);
     line-height: 1.15;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
   }
 
   .profiles-top-btn.active-prfl .profiles-btn-sub {
@@ -394,7 +419,7 @@
       padding: 4px 12px;
     }
     .profiles-btn-title {
-      font-size: 10.5px;
+      font-size: var(--text-xs);
     }
     .profiles-btn-sub {
       font-size: clamp(13px, 3.5vw, 15px);
@@ -413,9 +438,9 @@
     padding: 0 8px;
     border: none;
     border-radius: 0;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
     white-space: nowrap;
   }
@@ -424,8 +449,8 @@
     :global(.topbar .top-action) {
       padding: 0 4px;
       gap: 4px;
-      font-size: 11px;
-      letter-spacing: 0.05em;
+      font-size: var(--text-sm);
+      letter-spacing: 0.07em;
     }
   }
 
@@ -433,8 +458,10 @@
     background: #171717;
   }
 
-  .sync-btn:hover {
-    background: #202020;
+  @media (hover: hover) and (pointer: fine) {
+    .sync-btn:hover {
+      background: #202020;
+    }
   }
 
   .sync-btn.is-syncing {
@@ -447,12 +474,14 @@
     color: var(--fg-0);
   }
 
-  :global(.topbar .arm-btn.is-armed:hover) {
-    background: #252525;
+  @media (hover: hover) and (pointer: fine) {
+    :global(.topbar .arm-btn.is-armed:hover) {
+      background: #252525;
+    }
   }
 
   :global(.topbar .arm-btn.is-safe) {
-    background: var(--accent-red);
+    background: var(--btn-red-bg);
     color: #ffffff;
     font-weight: 700;
   }
@@ -461,12 +490,14 @@
     background: #222222;
   }
 
-  .stng-btn:hover {
-    background: #2c2c2c;
+  @media (hover: hover) and (pointer: fine) {
+    .stng-btn:hover {
+      background: #2c2c2c;
+    }
   }
 
   .stng-btn.active-stng {
-    background: var(--fg-0);
+    background: var(--btn-white-bg);
     color: var(--bg-0);
     font-weight: 700;
   }
@@ -478,8 +509,8 @@
   .diag-badge {
     background: var(--accent-red);
     color: #fff;
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: 0;
+    font-size: var(--text-sm);
     padding: 1px 5px;
     font-weight: 800;
   }
@@ -492,9 +523,6 @@
   }
 
   .body-stage {
-    --tab-core-shape: ellipse 24% 18% at 50% 100%;
-    --tab-bloom-shape: ellipse 44% 72% at 50% 100%;
-    --tab-glow-hidden: translateY(65%);
     position: relative;
     flex: 1;
     min-width: 0;
@@ -543,117 +571,40 @@
     font-size: clamp(15px, 2.6vw, 32px);
     letter-spacing: 0.12em;
     padding: 0 6px;
-    transition: color 220ms ease;
-  }
-
-  .bottom-btn::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    opacity: 0;
-    transform: var(--tab-glow-hidden);
-    transition:
-      transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
-      opacity 220ms ease;
-    will-change: transform, opacity;
-  }
-
-  .bottom-btn.active::before {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transition: color 85ms ease-out;
   }
 
   .bottom-btn.tab-cntr {
+    --tab-glow-color: var(--sec-cntr-accent);
+    --tab-glow-core-color: #71efff;
     color: color-mix(in srgb, var(--sec-cntr-accent) 62%, var(--fg-3));
   }
 
-  .bottom-btn.tab-cntr::before {
-    background:
-      radial-gradient(
-        var(--tab-core-shape),
-        rgba(145, 192, 255, 0.92) 0%,
-        rgba(62, 130, 252, 0.62) 38%,
-        rgba(30, 105, 246, 0.18) 72%,
-        rgba(30, 105, 246, 0) 100%
-      ),
-      radial-gradient(
-        var(--tab-bloom-shape),
-        rgba(54, 124, 252, 0.92) 0%,
-        rgba(30, 105, 246, 0.78) 14%,
-        rgba(30, 105, 246, 0.58) 28%,
-        rgba(26, 94, 228, 0.39) 43%,
-        rgba(20, 78, 198, 0.23) 58%,
-        rgba(14, 58, 158, 0.11) 73%,
-        rgba(10, 42, 118, 0.04) 86%,
-        rgba(6, 26, 78, 0.01) 94%,
-        rgba(30, 105, 246, 0) 100%
-      );
-  }
-
   .bottom-btn.tab-fdbk {
+    --tab-glow-color: var(--sec-fdbk-accent);
+    --tab-glow-core-color: #ffce86;
     color: color-mix(in srgb, var(--sec-fdbk-accent) 58%, var(--fg-3));
   }
 
-  .bottom-btn.tab-fdbk::before {
-    background:
-      radial-gradient(
-        var(--tab-core-shape),
-        rgba(255, 168, 96, 0.92) 0%,
-        rgba(255, 102, 28, 0.6) 38%,
-        rgba(255, 75, 0, 0.16) 72%,
-        rgba(255, 75, 0, 0) 100%
-      ),
-      radial-gradient(
-        var(--tab-bloom-shape),
-        rgba(255, 92, 20, 0.9) 0%,
-        rgba(255, 75, 0, 0.76) 14%,
-        rgba(248, 68, 0, 0.56) 28%,
-        rgba(230, 58, 0, 0.37) 43%,
-        rgba(196, 46, 0, 0.21) 58%,
-        rgba(154, 34, 0, 0.1) 73%,
-        rgba(112, 24, 0, 0.038) 86%,
-        rgba(72, 16, 0, 0.01) 94%,
-        rgba(255, 75, 0, 0) 100%
-      );
-  }
-
   .bottom-btn.tab-live {
+    --tab-glow-color: var(--sec-live-accent);
+    --tab-glow-core-color: #eeffa3;
     color: color-mix(in srgb, var(--sec-live-accent) 52%, var(--fg-3));
   }
 
-  .bottom-btn.tab-live::before {
-    background:
-      radial-gradient(
-        var(--tab-core-shape),
-        rgba(232, 255, 140, 0.88) 0%,
-        rgba(198, 254, 42, 0.52) 38%,
-        rgba(192, 254, 4, 0.14) 72%,
-        rgba(192, 254, 4, 0) 100%
-      ),
-      radial-gradient(
-        var(--tab-bloom-shape),
-        rgba(198, 254, 28, 0.84) 0%,
-        rgba(192, 254, 4, 0.66) 14%,
-        rgba(176, 236, 4, 0.46) 28%,
-        rgba(154, 208, 4, 0.29) 43%,
-        rgba(126, 172, 4, 0.16) 58%,
-        rgba(96, 134, 4, 0.075) 73%,
-        rgba(68, 96, 4, 0.028) 86%,
-        rgba(44, 64, 2, 0.008) 94%,
-        rgba(192, 254, 4, 0) 100%
-      );
+  @media (hover: hover) and (pointer: fine) {
+    .bottom-btn:hover:not(:disabled) {
+      background: transparent;
+      border-color: transparent;
+    }
   }
 
-  .bottom-btn:hover:not(:disabled) {
-    background: transparent;
-    border-color: transparent;
-  }
-
-  .bottom-btn:hover:not(.active):not(:disabled) {
-    background: transparent;
-    border-color: transparent;
-    color: var(--fg-1);
+  @media (hover: hover) and (pointer: fine) {
+    .bottom-btn:hover:not(.active):not(:disabled) {
+      background: transparent;
+      border-color: transparent;
+      color: var(--fg-1);
+    }
   }
 
   .bottom-btn:active:not(:disabled) {
@@ -671,9 +622,6 @@
 
   @media (orientation: landscape) {
     .body-stage {
-      --tab-core-shape: ellipse 18% 24% at 0% 50%;
-      --tab-bloom-shape: ellipse 72% 44% at 0% 50%;
-      --tab-glow-hidden: translateX(-65%);
       flex-direction: row;
       gap: 0;
     }
@@ -709,6 +657,7 @@
 
   .bottom-btn.active {
     color: #ffffff;
+    transition-duration: 0ms;
   }
 
   .toast-overlay {
@@ -729,9 +678,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     cursor: pointer;
   }
 
@@ -739,11 +688,17 @@
     .toast-overlay {
       left: calc(var(--bottombar-h) + env(safe-area-inset-left, 0px));
     }
+
+    .toast-overlay.full-bleed {
+      left: 0;
+    }
   }
 
-  .toast-overlay:hover {
-    background: #242424;
-    border-color: var(--fg-0);
+  @media (hover: hover) and (pointer: fine) {
+    .toast-overlay:hover {
+      background: #242424;
+      border-color: var(--fg-0);
+    }
   }
 
   .toast-overlay:active {
@@ -790,7 +745,7 @@
 
   .boot-title {
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
   }
 
   .truncate {

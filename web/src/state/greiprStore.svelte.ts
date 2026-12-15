@@ -4,6 +4,8 @@ import { ClockEstimator } from '@/engine/clockEstimator';
 import { WakeLockManager } from '@/engine/wakeLock';
 import { GreiprStorage } from '@/engine/storageIdb';
 import { triggerToastHaptic } from '@/utils/haptics';
+import { isManualSectionId, type ManualSectionId } from '@/content/manualContent';
+import { buildDemoProfile, DEMO_PROFILE_NAME } from '@/content/demoProfile';
 import TickerWorker from '@/engine/ticker.worker?worker';
 
 import type {
@@ -22,6 +24,7 @@ import type {
 } from '@/types/greipr';
 
 export type NavTab = 'LIVE' | 'CTRL' | 'FBCK' | 'PRFL';
+export type SettingsPanelId = 'ports' | 'dt2' | 'engine' | 'clock' | 'guide';
 export type ProfileSortMode = 'date_desc' | 'date_asc' | 'name_asc' | 'name_desc';
 
 export interface ToastMessage {
@@ -92,6 +95,13 @@ class GreiprAppStore {
   // Navigation & UI state
   activeTab = $state<NavTab>('LIVE');
   settingsOpen = $state(false);
+  settingsActivePanel = $state<SettingsPanelId | null>(null);
+  settingsPanelRequest = $state<SettingsPanelId | 'none' | null>(null);
+  manualOpen = $state(false);
+  manualSection = $state<ManualSectionId>('setup');
+  tourActive = $state(false);
+  tourStep = $state(0);
+  onboardingDone = $state(false);
   hideBottomBar = $state(false);
   liveTouchMode = $state(false);
   morphStripOpen = $state(false);
@@ -125,6 +135,11 @@ class GreiprAppStore {
   private toastSeq = 0;
   private learnHandler: ((cap: LearnCapture) => void) | null = null;
   private lastMetaSeq = 0;
+  private resetting = false;
+  private manualReturnTarget: { settingsOpen: boolean; tab: NavTab } = {
+    settingsOpen: false,
+    tab: 'LIVE',
+  };
 
   async init(): Promise<void> {
     if (this.engine) return;
@@ -193,11 +208,13 @@ class GreiprAppStore {
 
       this.catalog = this.engine.getCatalog();
 
-      // Load saved config & session from IndexedDB
-      const [cfg, session] = await Promise.all([
+      // Load saved config, session & onboarding flag from IndexedDB
+      const [cfg, session, onboardingDone] = await Promise.all([
         this.storage.loadConfig(),
         this.storage.loadSession(),
+        this.storage.loadOnboardingDone(),
       ]);
+      this.onboardingDone = onboardingDone;
 
       if (session?.port_bindings) {
         this.midi.loadSavedBindings(session.port_bindings);
@@ -233,24 +250,48 @@ class GreiprAppStore {
         }
       }
 
-      // Connect Web MIDI API (non-blocking if unavailable/denied)
-      await this.midi.connect();
-      this.ports = this.midi.getSlots();
-      this.engine.onPortsChanged();
+      // Connect Web MIDI API (never block app boot if permission dialog stalls)
+      let startupCheckRan = false;
+      const runStartupIfReady = () => {
+        if (startupCheckRan || !this.engine || !this.snapshot?.dt2_connected) return;
+        startupCheckRan = true;
+        this.engine.runStartupCheck();
+      };
+
+      const midiConnectPromise = this.midi.connect().then((ok) => {
+        if (!ok || !this.midi || !this.engine) return;
+        this.ports = this.midi.getSlots();
+        this.engine.onPortsChanged();
+        this.refreshSnapshotNow();
+        runStartupIfReady();
+      });
+      await Promise.race([
+        midiConnectPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 1800)),
+      ]);
 
       // Start 40 Hz Web Worker ticker for SyncChannel timeouts & glides
       this.startTicker();
 
       // Initial snapshot & startup check
       this.refreshSnapshotNow();
-      if (this.snapshot?.dt2_connected) {
-        this.engine.runStartupCheck();
-      }
+      runStartupIfReady();
 
       // Request Wake Lock if armed
       void this.syncWakeLock();
 
+      // Handle deep-link query params (?manual / ?manual=<section> / ?tour=1)
+      // or first-run onboarding tour for brand-new empty sessions.
+      this.applyStartupQueryOrOnboarding();
+
       this.ready = true;
+      if (this.storage.usingMemoryFallback) {
+        this.showToast(
+          'Storage busy — close other Greipr tabs & reload',
+          'warn',
+          4000,
+        );
+      }
     } catch (err) {
       this.bootError = err instanceof Error ? err.message : String(err);
       console.error('Greipr Web boot failed:', err);
@@ -323,6 +364,7 @@ class GreiprAppStore {
   }
 
   private scheduleSave(): void {
+    if (this.resetting) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       void this.persistSession();
@@ -330,7 +372,7 @@ class GreiprAppStore {
   }
 
   async persistSession(): Promise<void> {
-    if (!this.engine) return;
+    if (!this.engine || this.resetting) return;
     const cfg = this.engine.exportConfig();
     const profileData = this.engine.exportProfile();
     await this.storage.saveConfig(cfg);
@@ -405,12 +447,67 @@ class GreiprAppStore {
   // Navigation & Global Actions
   // ---------------------------------------------------------------------------
 
+  private syncQueryParam(key: string, value: string | null): void {
+    if (typeof window === 'undefined' || !window.history?.replaceState) return;
+    try {
+      const url = new URL(window.location.href);
+      if (value === null) {
+        if (!url.searchParams.has(key)) return;
+        url.searchParams.delete(key);
+      } else {
+        url.searchParams.set(key, value);
+      }
+      window.history.replaceState(window.history.state, '', url.toString());
+    } catch {
+      // Ignore restricted URL contexts (e.g. opaque origins)
+    }
+  }
+
+  private applyStartupQueryOrOnboarding(): void {
+    if (typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has('manual')) {
+          const requested = params.get('manual');
+          this.manualSection = isManualSectionId(requested) ? requested : 'setup';
+          this.manualReturnTarget = { settingsOpen: false, tab: 'LIVE' };
+          this.activeTab = 'LIVE';
+          this.manualOpen = true;
+          this.settingsOpen = false;
+          this.tourActive = false;
+          return;
+        }
+        if (params.get('tour') === '1' || params.get('tour') === 'true') {
+          this.tourStep = 0;
+          this.tourActive = true;
+          return;
+        }
+      } catch {
+        // Ignore invalid URL contexts
+      }
+    }
+
+    const snap = this.snapshot;
+    const isFreshSession =
+      !this.onboardingDone &&
+      (snap?.mappings.length ?? 0) === 0 &&
+      (snap?.feedback_rules.length ?? 0) === 0;
+    if (isFreshSession) {
+      this.tourStep = 0;
+      this.tourActive = true;
+    }
+  }
+
   setTab(tab: NavTab): void {
-    if (!this.settingsOpen && this.activeTab === tab) return;
+    if (!this.settingsOpen && !this.manualOpen && this.activeTab === tab) return;
     const apply = () => {
       this.numpad = null;
       this.selectPicker = null;
       this.settingsOpen = false;
+      if (this.manualOpen) {
+        this.manualOpen = false;
+        this.syncQueryParam('manual', null);
+      }
       this.activeTab = tab;
       this.scheduleSave();
     };
@@ -433,6 +530,14 @@ class GreiprAppStore {
   }
 
   toggleSettings(): void {
+    if (this.manualOpen) {
+      this.manualOpen = false;
+      this.syncQueryParam('manual', null);
+      this.numpad = null;
+      this.selectPicker = null;
+      this.settingsOpen = true;
+      return;
+    }
     if (!this.settingsOpen) {
       const guard = this.draftLeaveGuard?.() ?? null;
       if (guard) {
@@ -455,6 +560,159 @@ class GreiprAppStore {
     this.numpad = null;
     this.selectPicker = null;
     this.settingsOpen = !this.settingsOpen;
+  }
+
+  openSettingsPanel(panel: SettingsPanelId): void {
+    const apply = () => {
+      this.numpad = null;
+      this.selectPicker = null;
+      if (this.manualOpen) {
+        this.manualOpen = false;
+        this.syncQueryParam('manual', null);
+      }
+      this.settingsOpen = true;
+      this.settingsPanelRequest = panel;
+    };
+    const guard = this.draftLeaveGuard?.() ?? null;
+    if (guard) {
+      this.askConfirm({
+        title: guard.title,
+        message: guard.message,
+        confirmLabel: 'DISCARD',
+        danger: true,
+        onConfirm: () => {
+          guard.onDiscard();
+          this.draftLeaveGuard = null;
+          apply();
+        },
+      });
+      return;
+    }
+    apply();
+  }
+
+  openManual(section: ManualSectionId = 'setup'): void {
+    const apply = () => {
+      if (!this.manualOpen) {
+        this.manualReturnTarget = {
+          settingsOpen: this.settingsOpen,
+          tab: this.activeTab,
+        };
+      }
+      this.numpad = null;
+      this.selectPicker = null;
+      this.tourActive = false;
+      this.settingsOpen = false;
+      this.manualSection = section;
+      this.manualOpen = true;
+      this.syncQueryParam('manual', section);
+    };
+    const guard = this.draftLeaveGuard?.() ?? null;
+    if (guard) {
+      this.askConfirm({
+        title: guard.title,
+        message: guard.message,
+        confirmLabel: 'DISCARD',
+        danger: true,
+        onConfirm: () => {
+          guard.onDiscard();
+          this.draftLeaveGuard = null;
+          apply();
+        },
+      });
+      return;
+    }
+    apply();
+  }
+
+  setManualSection(section: ManualSectionId): void {
+    this.manualSection = section;
+    if (this.manualOpen) {
+      this.syncQueryParam('manual', section);
+    }
+  }
+
+  closeManual(): void {
+    if (!this.manualOpen) return;
+    this.manualOpen = false;
+    this.syncQueryParam('manual', null);
+    this.settingsOpen = this.manualReturnTarget.settingsOpen;
+    this.activeTab = this.manualReturnTarget.tab;
+  }
+
+  startTour(fromStep = 0): void {
+    const apply = () => {
+      this.numpad = null;
+      this.selectPicker = null;
+      if (this.manualOpen) {
+        this.manualOpen = false;
+        this.syncQueryParam('manual', null);
+      }
+      this.settingsOpen = false;
+      this.settingsActivePanel = null;
+      this.settingsPanelRequest = null;
+      this.activeTab = 'LIVE';
+      this.tourStep = fromStep;
+      this.tourActive = true;
+    };
+    const guard = this.draftLeaveGuard?.() ?? null;
+    if (guard) {
+      this.askConfirm({
+        title: guard.title,
+        message: guard.message,
+        confirmLabel: 'DISCARD',
+        danger: true,
+        onConfirm: () => {
+          guard.onDiscard();
+          this.draftLeaveGuard = null;
+          apply();
+        },
+      });
+      return;
+    }
+    apply();
+  }
+
+  finishTour(markDone = true): void {
+    this.tourActive = false;
+    this.syncQueryParam('tour', null);
+    if (markDone && !this.onboardingDone) {
+      this.onboardingDone = true;
+      void this.storage.saveOnboardingDone(true);
+    }
+  }
+
+  async loadDemoProfile(opts?: {
+    silentConfirm?: boolean;
+    onLoaded?: () => void;
+  }): Promise<void> {
+    if (!this.engine) return;
+    const execute = async () => {
+      if (!this.engine) return;
+      const demoData = buildDemoProfile();
+      const safe = await this.storage.saveProfile(DEMO_PROFILE_NAME, demoData);
+      this.engine.loadProfile(demoData, safe, false);
+      this.selectedMappingIdx = demoData.mappings.length > 0 ? 0 : null;
+      this.selectedFeedbackIdx = demoData.feedback_rules.length > 0 ? 0 : null;
+      await this.refreshProfilesList();
+      this.refreshSnapshotNow();
+      await this.persistSession();
+      this.showToast(`Loaded ${safe}`, 'ok');
+      opts?.onLoaded?.();
+    };
+
+    if (!opts?.silentConfirm && this.snapshot?.dirty) {
+      this.askConfirm({
+        title: 'UNSAVED CHANGES',
+        message: `Active profile "${this.snapshot.config.active_profile ?? 'Untitled'}" has unsaved changes. Load ${DEMO_PROFILE_NAME} anyway?`,
+        confirmLabel: 'LOAD DEMO',
+        danger: true,
+        onConfirm: execute,
+      });
+      return;
+    }
+
+    await execute();
   }
 
   setLiveTouchMode(on: boolean): void {
@@ -830,7 +1088,7 @@ class GreiprAppStore {
       this.refreshSnapshotNow();
       this.selectedFeedbackIdx = (this.snapshot?.feedback_rules.length ?? 1) - 1;
       this.scheduleSave();
-      this.showToast(`Duplicated: ${copy.name || 'LED Rule'}`, 'ok');
+      this.showToast(`Duplicated: ${copy.name || 'Feedback Rule'}`, 'ok');
     }
   }
 
@@ -847,7 +1105,7 @@ class GreiprAppStore {
   pushAllFeedback(): void {
     if (!this.engine) return;
     const n = this.engine.refreshAllFeedback();
-    this.showToast(`PUSHED ${n} LEDs`, 'ok');
+    this.showToast(`PUSHED ${n} FDBK`, 'ok');
   }
 
   // ---------------------------------------------------------------------------
@@ -1014,10 +1272,12 @@ class GreiprAppStore {
   }
 
   async resetAllAppData(): Promise<void> {
+    this.resetting = true;
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
+    this.midi?.destroy();
     await this.storage.clearAllData();
     if (typeof window !== 'undefined') {
       window.location.reload();
