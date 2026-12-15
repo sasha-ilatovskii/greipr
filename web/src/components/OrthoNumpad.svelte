@@ -728,7 +728,7 @@
     border-radius: 0;
     background: #121212;
     color: var(--fg-2);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
     letter-spacing: 0.14em;
   }
@@ -769,9 +769,9 @@
     border-radius: 0;
     background: #1f1f1f;
     color: var(--fg-1);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
   }
 
   .sign-toggle-btn.is-neg {
@@ -814,9 +814,9 @@
     border-radius: 0;
     background: #141414;
     color: var(--fg-2);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
     white-space: nowrap;
   }
@@ -846,9 +846,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     color: var(--fg-3);
   }
 
@@ -875,9 +875,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
   }
 
   .guided-opt.active {
@@ -890,7 +890,7 @@
   }
 
   .go-raw {
-    font-size: 11px;
+    font-size: var(--text-sm);
     opacity: 0.65;
     flex-shrink: 0;
   }
@@ -908,9 +908,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -944,14 +944,14 @@
   }
 
   .gp-pct {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     opacity: 0.72;
   }
 
   .gp-val {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 900;
   }
 
@@ -1030,9 +1030,11 @@
     background: #222222;
   }
 
-  .disp-step:hover:not(:disabled) {
-    filter: brightness(1.18);
-    color: var(--fg-0);
+  @media (hover: hover) and (pointer: fine) {
+    .disp-step:hover:not(:disabled) {
+      filter: brightness(1.18);
+      color: var(--fg-0);
+    }
   }
 
   .disp-step:active:not(:disabled) {
@@ -1052,7 +1054,7 @@
   }
 
   .vert-arrow {
-    font-size: 16px;
+    font-size: var(--text-lg);
     line-height: 1;
     color: var(--fg-3);
     opacity: 0.6;
@@ -1079,7 +1081,7 @@
     gap: 4px;
     font-size: clamp(52px, 14vw, 96px);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     line-height: 1;
   }
 
@@ -1144,7 +1146,7 @@
   }
 
   .numpad-label {
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
     letter-spacing: 0.16em;
     color: var(--fg-2);
@@ -1152,9 +1154,9 @@
   }
 
   .range-err {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     color: var(--accent-red);
   }
 
@@ -1181,12 +1183,14 @@
     color: var(--fg-0);
     font-size: clamp(22px, 6vw, 34px);
     font-weight: 800;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     touch-action: manipulation;
   }
 
-  .nkey:hover:not(:disabled) {
-    background: #202020;
+  @media (hover: hover) and (pointer: fine) {
+    .nkey:hover:not(:disabled) {
+      background: #202020;
+    }
   }
 
   .nkey:active:not(:disabled) {
@@ -1199,7 +1203,7 @@
     background: #1c1c1c;
     color: var(--accent-amber);
     font-size: clamp(14px, 3vw, 18px);
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
   }
 
   .nkey-cancel {
@@ -1207,7 +1211,7 @@
     background: #111111;
     color: var(--fg-1);
     font-size: clamp(13px, 2.8vw, 16px);
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
   }
 
   .nkey-ok {
@@ -1219,9 +1223,11 @@
     letter-spacing: 0.12em;
   }
 
-  .nkey-ok:hover:not(:disabled) {
-    background: var(--section-accent);
-    filter: brightness(1.1);
+  @media (hover: hover) and (pointer: fine) {
+    .nkey-ok:hover:not(:disabled) {
+      background: var(--section-accent);
+      filter: brightness(1.1);
+    }
   }
 
   /* iPad / Tablet / Desktop: 6 square buttons × 2 rows + CANCEL / OK splitting row 3 */

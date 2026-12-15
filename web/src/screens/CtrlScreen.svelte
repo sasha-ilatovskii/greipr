@@ -70,7 +70,7 @@
   );
   let isWideDesktop = $state(
     typeof window !== "undefined"
-      ? window.matchMedia("(min-width: 1024px)").matches
+      ? window.matchMedia("(min-width: 1280px)").matches
       : false,
   );
   const isSplitView = $derived(isLandscape || !isNarrowViewport);
@@ -79,7 +79,7 @@
   onMount(() => {
     const mqNarrow = window.matchMedia("(max-width: 859px)");
     const mqLand = window.matchMedia("(orientation: landscape)");
-    const mqWide = window.matchMedia("(min-width: 1024px)");
+    const mqWide = window.matchMedia("(min-width: 1280px)");
     const sync = () => {
       isNarrowViewport = mqNarrow.matches;
       isLandscape = mqLand.matches;
@@ -447,7 +447,7 @@
     }
     const toSave: Mapping = {
       ...draft,
-      name: (draft.name.trim() || buildAutoName(validTargets)).toUpperCase(),
+      name: draft.name.trim().toUpperCase(),
       targets: validTargets,
     };
     greipr.stopLearn();
@@ -659,7 +659,7 @@
     }
 
     const spec: Partial<Mapping> = {
-      name: buildAutoName([target]).toUpperCase(),
+      name: "",
       enabled: true,
       snap_include: true,
       source: {
@@ -794,9 +794,6 @@
           t.track = cap.track ?? 1;
           t.parameter_id = cap.parameter_id!;
           syncTargetDomain(t);
-          if (draftIsNew) {
-            d.name = buildAutoName(d.targets);
-          }
         });
         greipr.showToast(`DST: ${cap.track} ${cap.parameter_id}`, "ok");
       }
@@ -826,32 +823,6 @@
     t.range_rel = false;
     t.min = p.min;
     t.max = p.max;
-  }
-
-  function buildAutoName(targets: MappingTarget[]): string {
-    if (!targets.length) return "MAPPING";
-    const t0 = targets[0];
-    const prefix =
-      t0.track === "sys"
-        ? "SYS"
-        : t0.track === "fx"
-          ? "FX"
-          : t0.track === "auto"
-            ? "AUT"
-            : t0.track === "current"
-              ? "CUR"
-              : `T${t0.track}`;
-    const p = paramById.get(t0.parameter_id);
-    const short =
-      t0.track === "sys"
-        ? shortParamCode(
-            t0.parameter_id,
-            catalog?.meta_actions.find((a) => a.id === t0.parameter_id)?.short,
-          )
-        : `${shortSectionCode(p?.section)} ${shortParamCode(t0.parameter_id, p?.short)}`;
-    return targets.length > 1
-      ? `${prefix} ${short} +${targets.length - 1}`
-      : `${prefix} ${short}`;
   }
 
   function addDest() {
@@ -895,11 +866,11 @@
     if (!t.track || !t.parameter_id) return "UNASSIGNED";
     if (t.track === "sys") {
       const ma = catalog?.meta_actions.find((a) => a.id === t.parameter_id);
-      return `SYS · ${shortParamCode(t.parameter_id, ma?.short)}`;
+      return `SYS:${shortParamCode(t.parameter_id, ma?.short)}`;
     }
     const trk =
       t.track === "fx"
-        ? "FX"
+        ? "GFX"
         : t.track === "current"
           ? "CUR"
           : t.track === "auto"
@@ -908,7 +879,7 @@
     const p = paramById.get(t.parameter_id);
     const sec = shortSectionCode(p?.section);
     const par = shortParamCode(t.parameter_id, p?.short);
-    return `${trk} · ${sec} · ${par}`;
+    return `${trk}:${sec}:${par}`;
   }
 
   function formatDestLabelFull(t: MappingTarget): string {
@@ -919,7 +890,7 @@
     }
     const trk =
       t.track === "fx"
-        ? "FX"
+        ? "Global FX"
         : t.track === "current"
           ? "Active Track"
           : t.track === "auto"
@@ -1064,8 +1035,8 @@
   }
 
   function formatCardSource(src: MappingSource): string {
-    if (src.type === "none") return "WATCH";
-    const pfx = src.port ? `P${src.port}: ` : "P*: ";
+    if (src.type === "none") return "WTC";
+    const pfx = src.port ? `P${pad2(src.port)}:` : "PXX:";
     if (src.type === "cc") {
       if (src.enc_fmt === "twos-complement" || src.enc_fmt === "relative-1") {
         return `${pfx}2CM${pad2(src.number)}`;
@@ -1084,21 +1055,38 @@
     return `${pfx}${String(src.type).toUpperCase()}`;
   }
 
+  function formatCardGate(src: MappingSource): string | null {
+    if (src.type === "none") return null;
+    const gt = src.gate_type;
+    if (!gt || gt === "none") return null;
+    if (gt === "timeout") return "+TMO";
+    if (gt === "pitchbend") return "+PB";
+    if (gt === "channel-pressure") return "+CAT";
+    const num = pad2(src.gate_number ?? 0);
+    if (gt === "note") return `+NT${num}`;
+    if (gt === "cc") return `+CC${num}`;
+    if (gt === "2cm") return `+2CM${num}`;
+    if (gt === "bof") return `+BOF${num}`;
+    if (gt === "smg") return `+SMG${num}`;
+    if (gt === "poly-pressure") return `+PAT${num}`;
+    return `+${String(gt).toUpperCase()}`;
+  }
+
   function formatValueSummary(src: MappingSource): string {
-    const port = src.port ? `P${pad2(src.port)}` : "ANY";
+    const port = src.port ? `P${pad2(src.port)}` : "PXX";
     const ch = `CH${pad2(src.channel || 1)}`;
     const uiType = getUiSourceType(src);
     const code =
       SOURCE_TYPE_OPTIONS.find((o) => o.value === uiType)?.code ??
       uiType.toUpperCase();
     if (src.type === "pitchbend" || src.type === "channel-pressure") {
-      return `${port} · ${ch} · ${code}`;
+      return `${port}:${ch}:${code}`;
     }
     const num =
       src.type === "nrpn"
         ? String(src.number || 0).padStart(5, "0")
         : String(src.number || 0).padStart(3, "0");
-    return `${port} · ${ch} · ${code} ${num}`;
+    return `${port}:${ch}:${code}:${num}`;
   }
 
   function formatGateSummary(src: MappingSource): string {
@@ -1108,14 +1096,14 @@
       GATE_TYPE_OPTIONS.find((o) => o.value === gt)?.code ?? gt.toUpperCase();
     if (gt === "timeout") {
       const ms = String(src.gate_timeout_ms ?? 300).padStart(4, "0");
-      return `${code} · ${ms}MS`;
+      return `${code}:${ms}MS`;
     }
     const ch = `CH${pad2(src.gate_channel ?? src.channel ?? 1)}`;
     if (gt === "pitchbend" || gt === "channel-pressure") {
-      return `${ch} · ${code}`;
+      return `${ch}:${code}`;
     }
     const num = String(src.gate_number ?? 0).padStart(3, "0");
-    return `${ch} · ${code} ${num}`;
+    return `${ch}:${code}:${num}`;
   }
 
   function setGateType(val: string) {
@@ -1135,21 +1123,20 @@
     if (!t.track || !t.parameter_id) return "---";
     if (t.track === "sys") {
       const ma = catalog?.meta_actions.find((a) => a.id === t.parameter_id);
-      return `SYS: ${shortParamCode(t.parameter_id, ma?.short)}`;
+      return `SYS:${shortParamCode(t.parameter_id, ma?.short)}`;
     }
     const p = paramById.get(t.parameter_id);
     const secCode = shortSectionCode(p?.section);
     const parCode = shortParamCode(t.parameter_id, p?.short);
-    if (t.track === "fx") {
-      return `FX|${secCode}|${parCode}`;
-    }
     const trkCode =
-      t.track === "current"
-        ? "CUR"
-        : t.track === "auto"
-          ? "AUT"
-          : `T${t.track}`;
-    return `${trkCode}: ${secCode}: ${parCode}`;
+      t.track === "fx"
+        ? "GFX"
+        : t.track === "current"
+          ? "CUR"
+          : t.track === "auto"
+            ? "AUT"
+            : `T${pad2(Number(t.track))}`;
+    return `${trkCode}:${secCode}:${parCode}`;
   }
 
   function toggleFilterChip(
@@ -1213,7 +1200,7 @@
     ),
     ["CUR", "CUR"],
     ["AUT", "AUT"],
-    ["FX", "FX"],
+    ["GFX", "GFX"],
     ["DLY", "DLY"],
     ["REV", "REV"],
     ["CHR", "CHR"],
@@ -1244,7 +1231,7 @@
       if (f.value === "CUR")
         return m.targets.some((t) => t.track === "current");
       if (f.value === "AUT") return m.targets.some((t) => t.track === "auto");
-      if (f.value === "FX") return m.targets.some((t) => t.track === "fx");
+      if (f.value === "GFX") return m.targets.some((t) => t.track === "fx");
       if (f.value === "SYS") return m.targets.some((t) => t.track === "sys");
       if (["DLY", "REV", "CHR", "MIX"].includes(f.value)) {
         return m.targets.some((t) => {
@@ -1635,7 +1622,7 @@
     { value: "", code: "----", label: "Unassigned (Select or LEARN DST)" },
     { value: "current", code: "CUR", label: "Active Track (Current)" },
     { value: "auto", code: "AUT", label: "Auto Channel" },
-    { value: "fx", code: "FX", label: "Global FX Channel" },
+    { value: "fx", code: "GFX", label: "Global FX Channel" },
     { value: "sys", code: "SYS", label: "System Meta Action" },
     ...Array.from({ length: 16 }, (_, i) => ({
       value: String(i + 1),
@@ -1880,12 +1867,12 @@
       const ma = catalog?.meta_actions.find((a) => a.id === t.parameter_id);
       const code = shortParamCode(t.parameter_id, ma?.short);
       return src.type === "none"
-        ? `SYS · ${code}`
-        : `SYS · ${code} · ${modeLabel(t.mode, src)}`;
+        ? `SYS:${code}`
+        : `SYS:${code} · ${modeLabel(t.mode, src)}`;
     }
     const trk =
       t.track === "fx"
-        ? "FX"
+        ? "GFX"
         : t.track === "current"
           ? "CUR"
           : t.track === "auto"
@@ -1894,8 +1881,8 @@
     const p = paramById.get(t.parameter_id);
     const sec = shortSectionCode(p?.section);
     const par = shortParamCode(t.parameter_id, p?.short);
-    if (src.type === "none") return `${trk} · ${sec} · ${par}`;
-    return `${trk} · ${sec} · ${par} · ${modeLabel(t.mode, src)}`;
+    if (src.type === "none") return `${trk}:${sec}:${par}`;
+    return `${trk}:${sec}:${par} · ${modeLabel(t.mode, src)}`;
   }
 
   function formatDestShapingSummary(t: MappingTarget): string {
@@ -1959,8 +1946,8 @@
 
 <div class="ctrl-shell" class:show-detail={mobileView === "detail"}>
   <!-- LEFT PANEL: Unified 2-row Subnav (Mappings + Filter) & Compact Mapping Cards -->
-  <section class="list-pane">
-    <header class="subnav">
+  <section class="list-pane" data-tour="cntr-list">
+    <header class="subnav" data-tour="cntr-actions">
       <!-- Row 1: Title (hold to expand tools) + Primary Actions -->
       <div class="subnav-primary">
         <div class="subnav-left">
@@ -2289,6 +2276,7 @@
             snap.now_ms - (m.last_hit_ms ?? 0) < 900}
           {@const isExpanded = !selectMode && expandedMappingId === m.id}
           {@const isHolding = holdingMappingId === m.id}
+          {@const gateTag = formatCardGate(displayM.source)}
           <article
             class="map-item"
             data-map-index={index}
@@ -2347,18 +2335,56 @@
                     {checked ? "✓" : ""}
                   </span>
                 {/if}
-                <div class="map-src">
-                  <span class="src-code">
-                    {formatCardSource(displayM.source)}
-                  </span>
-                  <span class="src-arrow">→</span>
-                </div>
-                <div class="map-dests">
-                  {#each displayM.targets as t, ti (ti)}
-                    <span class="dest-code truncate">
-                      {formatCardTarget(t)}
-                    </span>
-                  {/each}
+                <div class="map-content">
+                  {#if displayM.name?.trim()}
+                    <div class="map-name truncate">
+                      {displayM.name.trim().toUpperCase()}
+                    </div>
+                    <div class="map-route">
+                      <div class="map-src">
+                        <span class="src-code">
+                          {formatCardSource(displayM.source)}
+                        </span>
+                        {#if gateTag}
+                          <span class="gate-code">{gateTag}</span>
+                        {/if}
+                        <span class="src-arrow">→</span>
+                      </div>
+                      <div class="map-dests">
+                        {#each displayM.targets.slice(0, 4) as t, ti (ti)}
+                          <span class="dest-code truncate">
+                            {formatCardTarget(t)}
+                          </span>
+                        {/each}
+                        {#if displayM.targets.length > 4}
+                          <span class="dest-more">
+                            +{displayM.targets.length - 4} MORE
+                          </span>
+                        {/if}
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="map-src map-src-head">
+                      <span class="src-code">
+                        {formatCardSource(displayM.source)}
+                      </span>
+                      {#if gateTag}
+                        <span class="gate-code">{gateTag}</span>
+                      {/if}
+                    </div>
+                    <div class="map-dests">
+                      {#each displayM.targets.slice(0, 4) as t, ti (ti)}
+                        <span class="dest-code truncate">
+                          {formatCardTarget(t)}
+                        </span>
+                      {/each}
+                      {#if displayM.targets.length > 4}
+                        <span class="dest-more">
+                          +{displayM.targets.length - 4} MORE
+                        </span>
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
                 {#if isEditing}
                   <div class="row-edit-meta" aria-hidden="true">
@@ -2397,6 +2423,7 @@
           </article>
         {/each}
         {#if showDraftRow && draft}
+          {@const draftGateTag = formatCardGate(draft.source)}
           <article class="map-item draft-row" data-draft-row="true">
             <div class="map-row-shell">
               <div class="led-bypass-btn draft-led" aria-hidden="true">
@@ -2407,16 +2434,52 @@
                 role="status"
                 aria-label="New mapping draft"
               >
-                <div class="map-src">
-                  <span class="src-code">{formatCardSource(draft.source)}</span>
-                  <span class="src-arrow">→</span>
-                </div>
-                <div class="map-dests">
-                  {#each draft.targets as t, ti (ti)}
-                    <span class="dest-code truncate">
-                      {formatCardTarget(t)}
-                    </span>
-                  {/each}
+                <div class="map-content">
+                  {#if draft.name?.trim()}
+                    <div class="map-name truncate">
+                      {draft.name.trim().toUpperCase()}
+                    </div>
+                    <div class="map-route">
+                      <div class="map-src">
+                        <span class="src-code">{formatCardSource(draft.source)}</span>
+                        {#if draftGateTag}
+                          <span class="gate-code">{draftGateTag}</span>
+                        {/if}
+                        <span class="src-arrow">→</span>
+                      </div>
+                      <div class="map-dests">
+                        {#each draft.targets.slice(0, 4) as t, ti (ti)}
+                          <span class="dest-code truncate">
+                            {formatCardTarget(t)}
+                          </span>
+                        {/each}
+                        {#if draft.targets.length > 4}
+                          <span class="dest-more">
+                            +{draft.targets.length - 4} MORE
+                          </span>
+                        {/if}
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="map-src map-src-head">
+                      <span class="src-code">{formatCardSource(draft.source)}</span>
+                      {#if draftGateTag}
+                        <span class="gate-code">{draftGateTag}</span>
+                      {/if}
+                    </div>
+                    <div class="map-dests">
+                      {#each draft.targets.slice(0, 4) as t, ti (ti)}
+                        <span class="dest-code truncate">
+                          {formatCardTarget(t)}
+                        </span>
+                      {/each}
+                      {#if draft.targets.length > 4}
+                        <span class="dest-more">
+                          +{draft.targets.length - 4} MORE
+                        </span>
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
                 <div class="row-edit-meta" aria-hidden="true">
                   <span class="row-draft-badge">DRAFT</span>
@@ -2436,18 +2499,18 @@
     {#if !draft}
       <div class="empty-detail">
         <div class="empty-title">SELECT OR CREATE A MAPPING</div>
-        <button type="button" class="primary" onclick={startNewMapping}>
+        <button type="button" class="empty-cta-btn" onclick={startNewMapping}>
           + NEW MAPPING
         </button>
       </div>
     {:else if renameOpen}
       <OrthoKeyboard
-        title="RENAME MAPPING"
-        subtitle={draft.name
-          ? `CURRENT: ${draft.name.toUpperCase()}`
-          : "LEAVE EMPTY FOR AUTO NAME"}
+        title={draft.name.trim() ? "RENAME MAPPING" : "NAME MAPPING"}
+        subtitle={draft.name.trim()
+          ? `CURRENT: ${draft.name.trim().toUpperCase()} · CLR + OK TO REMOVE`
+          : "OPTIONAL — LEAVE EMPTY"}
         initialValue={(draft.name || "").toUpperCase()}
-        placeholder="AUTO NAME..."
+        placeholder="MAPPING NAME..."
         allowEmpty={true}
         confirmLabel="OK"
         onConfirm={handleRenameConfirm}
@@ -2483,19 +2546,22 @@
               type="button"
               class="name-trigger"
               onclick={() => (renameOpen = true)}
-              title="Tap to rename mapping"
+              title={draft.name.trim() ? "Tap to rename mapping" : "Tap to name mapping"}
             >
-              <span class="subnav-title truncate">
-                {draft.name ||
-                  (draftIsNew
-                    ? "NEW MAPPING"
-                    : `M${(draftIndex ?? 0) + 1}`)}{#if draftDirty}<span
-                    class="dirty-star"
-                  >
-                    *
-                  </span>{/if}
-              </span>
-              <span class="rename-glyph" aria-hidden="true">RENAME</span>
+              {#if draft.name.trim()}
+                <span class="subnav-title truncate">
+                  {draft.name.trim().toUpperCase()}{#if draftDirty}<span
+                      class="dirty-star"
+                    >
+                      *
+                    </span>{/if}
+                </span>
+                <span class="rename-glyph" aria-hidden="true">RENAME</span>
+              {:else}
+                <span class="subnav-title name-placeholder truncate">
+                  TAP TO NAME{#if draftDirty}<span class="dirty-star">*</span>{/if}
+                </span>
+              {/if}
             </button>
           </div>
           <div class="subnav-actions">
@@ -3637,15 +3703,14 @@
 
 <style>
   .ctrl-shell {
-    --subnav-btn-w: 76px;
     height: 100%;
     display: flex;
     overflow: hidden;
   }
 
-  @media (max-width: 440px), (orientation: landscape) and (max-width: 1240px) {
+  @media (max-width: 440px), (orientation: landscape) and (max-width: 900px) {
     .ctrl-shell {
-      --subnav-btn-w: 66px;
+      --subnav-btn-w: var(--subnav-btn-w-sm);
     }
   }
 
@@ -3702,8 +3767,8 @@
         color-mix(in srgb, var(--section-accent) 18%, transparent) 1px,
         transparent 1px
       );
-      background-size: 16px 16px;
-      background-position: 8px 8px;
+      background-size: var(--empty-grid) var(--empty-grid);
+      background-position: calc(var(--empty-grid) / 2) calc(var(--empty-grid) / 2);
     }
   }
 
@@ -3718,10 +3783,10 @@
       flex: 1 1 0;
       width: 50%;
       min-width: 0;
+      border-left: 1px solid var(--surface-hairline);
     }
 
     .detail-pane {
-      border-left: 1px solid var(--surface-hairline);
       background-color: color-mix(
         in srgb,
         var(--surface-panel) 48%,
@@ -3732,12 +3797,12 @@
         color-mix(in srgb, var(--section-accent) 18%, transparent) 1px,
         transparent 1px
       );
-      background-size: 16px 16px;
-      background-position: 8px 8px;
+      background-size: var(--empty-grid) var(--empty-grid);
+      background-position: calc(var(--empty-grid) / 2) calc(var(--empty-grid) / 2);
     }
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 1280px) {
     .list-pane {
       flex: 0 0 auto;
       width: clamp(396px, 36%, 460px);
@@ -3751,7 +3816,6 @@
 
   /* Unified Flush Level-2 Subnav (equal row heights, zero border, zero gap, stepped shades) */
   .subnav {
-    --subnav-row-h: 44px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -3785,9 +3849,9 @@
   }
 
   .subnav-title {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
   }
 
@@ -3815,9 +3879,11 @@
     gap: 8px;
   }
 
-  :global(.subnav-title-hold:hover:not(:disabled)) {
-    background: rgba(255, 255, 255, 0.04);
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    :global(.subnav-title-hold:hover:not(:disabled)) {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: transparent;
+    }
   }
 
   :global(.subnav-title-hold:active:not(:disabled)) {
@@ -3835,15 +3901,15 @@
     padding: 1px 5px;
     background: var(--section-accent);
     color: var(--section-on-accent);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     line-height: 1.2;
     flex-shrink: 0;
   }
 
   .hdr-chevron {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
     line-height: 1;
     flex-shrink: 0;
@@ -3866,7 +3932,9 @@
   .subnav-actions {
     display: flex;
     align-items: stretch;
-    gap: 0;
+    gap: 1px;
+    padding-left: 1px;
+    background: var(--bg-0);
     flex-shrink: 0;
   }
 
@@ -3877,9 +3945,9 @@
     padding: 0 4px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--fg-0);
     white-space: nowrap;
     flex-shrink: 0;
@@ -3887,25 +3955,29 @@
 
   @media (max-width: 440px), (orientation: landscape) and (max-width: 900px) {
     .subnav-btn {
-      font-size: 10px;
-      letter-spacing: 0.03em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
     }
   }
 
-  .subnav-btn:hover:not(:disabled) {
-    filter: brightness(1.14);
+  @media (hover: hover) and (pointer: fine) {
+    .subnav-btn:hover:not(:disabled) {
+      filter: brightness(1.14);
+    }
   }
 
   .subnav-back-always {
-    width: 44px;
+    width: var(--subnav-row-h);
     padding: 0;
     background: #181818;
+    border-right: 1px solid var(--bg-0);
     flex-shrink: 0;
   }
 
   .detail-lead-btn {
     width: var(--subnav-btn-w);
     background: #181818;
+    border-right: 1px solid var(--bg-0);
     color: var(--fg-1);
     font-weight: 800;
   }
@@ -3916,7 +3988,7 @@
   }
 
   .subnav-btn.svc-save {
-    background: var(--accent-amber);
+    background: var(--btn-amber-bg);
     color: #000000;
     font-weight: 800;
   }
@@ -3938,7 +4010,7 @@
   }
 
   .subnav-btn.watch-rec {
-    background: var(--accent-amber);
+    background: var(--btn-amber-bg);
     color: #000000;
     font-weight: 900;
     gap: 5px;
@@ -3972,7 +4044,6 @@
     padding: 0 12px;
     background: #262204;
     border-top: 1px solid var(--bg-0);
-    border-left: 3px solid var(--accent-amber);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3988,9 +4059,9 @@
   }
 
   .bulk-watch-text {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--accent-amber);
   }
 
@@ -3999,9 +4070,9 @@
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
   }
 
   .bulk-watch-count {
@@ -4012,7 +4083,7 @@
   }
 
   .subnav-btn.svc-accent {
-    background: var(--section-accent);
+    background: var(--btn-accent-bg);
     color: var(--section-on-accent);
     font-weight: 800;
   }
@@ -4028,7 +4099,6 @@
     padding: 0;
     background: var(--surface-panel);
     border-top: 1px solid var(--bg-0);
-    border-left: 3px solid var(--section-accent);
     display: flex;
     align-items: stretch;
     justify-content: space-between;
@@ -4048,9 +4118,9 @@
     display: inline-flex;
     align-items: center;
     padding: 0 12px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -4066,22 +4136,36 @@
     gap: 6px;
   }
 
-  .name-trigger:hover {
-    background: rgba(255, 255, 255, 0.05);
+  @media (hover: hover) and (pointer: fine) {
+    .name-trigger:hover {
+      background: rgba(255, 255, 255, 0.05);
+    }
   }
 
-  .name-trigger:hover .rename-glyph {
-    color: var(--fg-0);
-    background: rgba(255, 255, 255, 0.1);
+  @media (hover: hover) and (pointer: fine) {
+    .name-trigger:hover .rename-glyph {
+      color: var(--fg-0);
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .name-trigger:hover .name-placeholder {
+      color: var(--fg-1);
+    }
+  }
+
+  .name-placeholder {
+    color: var(--fg-2);
+    font-weight: 700;
+    transition: color 0.12s ease;
   }
 
   .rename-glyph {
     margin-left: auto;
     padding: 2px 6px;
     background: rgba(255, 255, 255, 0.05);
-    font-size: 9.5px;
+    font-size: var(--text-2xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
     line-height: 1.2;
     flex-shrink: 0;
@@ -4100,7 +4184,6 @@
     padding: 0;
     background: var(--surface-card);
     border-top: 1px solid var(--bg-0);
-    border-left: 3px solid var(--section-accent);
     display: flex;
     align-items: stretch;
     gap: 0;
@@ -4137,9 +4220,9 @@
   }
 
   .filter-label {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -4157,9 +4240,9 @@
     min-height: var(--subnav-row-h);
     height: 100%;
     padding: 0 4px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--fg-0);
     white-space: nowrap;
     flex-shrink: 0;
@@ -4167,13 +4250,15 @@
 
   @media (max-width: 440px) {
     .filter-act-btn {
-      font-size: 10px;
-      letter-spacing: 0.03em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
     }
   }
 
-  .filter-act-btn:hover:not(:disabled) {
-    filter: brightness(1.14);
+  @media (hover: hover) and (pointer: fine) {
+    .filter-act-btn:hover:not(:disabled) {
+      filter: brightness(1.14);
+    }
   }
 
   .filter-act-btn.fstep-1 {
@@ -4190,15 +4275,17 @@
     border-radius: 0;
     min-height: 26px;
     padding: 2px 7px;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.04em;
     color: var(--fg-0);
     gap: 4px;
   }
 
-  .active-chip:hover {
-    filter: brightness(1.2);
+  @media (hover: hover) and (pointer: fine) {
+    .active-chip:hover {
+      filter: brightness(1.2);
+    }
   }
 
   .chip-x {
@@ -4207,9 +4294,9 @@
   }
 
   .filter-empty {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
   }
 
   .picker-cats {
@@ -4231,9 +4318,9 @@
     border-radius: 0;
     min-height: var(--subnav-row-h);
     padding: 0 10px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 600;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
     flex-shrink: 0;
   }
@@ -4252,9 +4339,9 @@
     border-radius: 0;
     min-height: var(--subnav-row-h);
     padding: 0 4px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--section-on-accent);
     flex-shrink: 0;
   }
@@ -4281,14 +4368,16 @@
     min-height: 30px;
     min-width: 28px;
     padding: 2px 7px;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
     color: var(--fg-1);
   }
 
-  .val-chip:hover {
-    background: #222222;
-    color: var(--fg-0);
+  @media (hover: hover) and (pointer: fine) {
+    .val-chip:hover {
+      background: #222222;
+      color: var(--fg-0);
+    }
   }
 
   .val-chip.selected {
@@ -4299,9 +4388,9 @@
   .hud-legend {
     flex-shrink: 0;
     padding: 0 2px 2px;
-    font-size: 10.5px;
+    font-size: var(--text-xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: color-mix(in srgb, var(--fg-2) 68%, var(--stage-bg));
     white-space: nowrap;
     overflow: hidden;
@@ -4415,8 +4504,10 @@
     cursor: pointer;
   }
 
-  .led-bypass-btn:hover {
-    background: rgba(255, 255, 255, 0.05);
+  @media (hover: hover) and (pointer: fine) {
+    .led-bypass-btn:hover {
+      background: rgba(255, 255, 255, 0.05);
+    }
   }
 
   .led-bypass-btn:active {
@@ -4451,14 +4542,39 @@
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    padding: 10px 10px 10px 4px;
+    padding: 9px 10px 9px 4px;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     cursor: pointer;
     user-select: none;
     touch-action: pan-y;
     transition: opacity 0.14s ease;
+  }
+
+  .map-content {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .map-name {
+    font-size: var(--text-sm);
+    font-weight: 800;
+    line-height: 1.25;
+    letter-spacing: 0.06em;
+    color: var(--fg-0);
+  }
+
+  .map-route {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
   }
 
   .map-row.draft-card-row {
@@ -4481,14 +4597,14 @@
     border-radius: var(--radius-xs);
     background: var(--accent-amber);
     color: #000000;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     line-height: 1.3;
   }
 
   .row-edit-arrow {
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 900;
     line-height: 1;
     color: var(--section-accent);
@@ -4528,9 +4644,9 @@
     padding: 0 6px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     white-space: nowrap;
   }
 
@@ -4567,7 +4683,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
     color: var(--section-on-accent);
     margin-top: 1px;
@@ -4584,20 +4700,40 @@
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
+    gap: 6px;
+    font-size: var(--text-sm);
     line-height: 1.5;
     white-space: nowrap;
   }
 
-  .src-code {
+  .map-src-head {
+    line-height: 1.25;
+  }
+
+  .map-src-head .src-code {
     font-weight: 800;
     color: var(--fg-0);
-    letter-spacing: 0.02em;
+    letter-spacing: 0.06em;
+  }
+
+  .map-src-head .gate-code {
+    font-weight: 800;
+  }
+
+  .src-code {
+    font-weight: 700;
+    color: var(--fg-1);
+    letter-spacing: 0.04em;
+  }
+
+  .gate-code {
+    font-weight: 700;
+    color: var(--accent-cyan);
+    letter-spacing: 0.04em;
   }
 
   .src-arrow {
-    color: var(--fg-2);
+    color: var(--fg-3);
   }
 
   .map-dests {
@@ -4605,16 +4741,27 @@
     z-index: 1;
     flex: 1;
     min-width: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 3px 8px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
   }
 
   .dest-code {
-    font-size: 11px;
+    font-size: var(--text-sm);
     line-height: 1.5;
-    color: var(--fg-1);
-    letter-spacing: 0.01em;
+    color: var(--fg-2);
+    letter-spacing: 0.03em;
+    max-width: 100%;
+  }
+
+  .dest-more {
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    font-weight: 700;
+    color: var(--section-accent);
+    letter-spacing: 0.06em;
+    white-space: nowrap;
   }
 
   .detail-body {
@@ -4626,10 +4773,9 @@
   }
 
   .inspector-grid {
-    --inspector-row-h: 48px;
     display: grid;
     grid-template-columns: 1fr;
-    gap: 8px;
+    gap: var(--sp-2);
   }
 
   .surface-block {
@@ -4687,11 +4833,18 @@
     min-height: 96px;
   }
 
-  .surface-src .surface-rail-btn:hover:not(:disabled),
   .surface-src .surface-rail-btn.open {
     background: #191919;
     border-color: var(--bg-0);
     color: var(--fg-0);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .surface-src .surface-rail-btn:hover:not(:disabled) {
+      background: #191919;
+      border-color: var(--bg-0);
+      color: var(--fg-0);
+    }
   }
 
   .surface-dest .surface-rail {
@@ -4700,22 +4853,29 @@
     min-height: 136px;
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 1280px) {
     .surface-dest .surface-rail {
       min-height: 96px;
     }
   }
 
-  .surface-dest .surface-rail-btn:hover:not(:disabled),
   .surface-dest .surface-rail-btn.open {
     background: color-mix(in srgb, var(--section-accent) 26%, var(--section-bg));
     border-color: var(--bg-0);
     color: #ffffff;
   }
 
+  @media (hover: hover) and (pointer: fine) {
+    .surface-dest .surface-rail-btn:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--section-accent) 26%, var(--section-bg));
+      border-color: var(--bg-0);
+      color: #ffffff;
+    }
+  }
+
   .surface-rail-label {
     writing-mode: vertical-rl;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 900;
     letter-spacing: 0.24em;
     text-transform: uppercase;
@@ -4766,8 +4926,10 @@
     transition: background 0.12s ease;
   }
 
-  .toggle-row:hover {
-    background: var(--surface-control);
+  @media (hover: hover) and (pointer: fine) {
+    .toggle-row:hover {
+      background: var(--surface-control);
+    }
   }
 
   .toggle-row:active {
@@ -4779,9 +4941,9 @@
   }
 
   .toggle-label {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     color: var(--fg-1);
     text-transform: uppercase;
   }
@@ -4793,7 +4955,7 @@
   .toggle-track {
     width: 44px;
     height: 24px;
-    border-radius: 999px;
+    border-radius: 0;
     background: #242424;
     padding: 3px;
     display: inline-flex;
@@ -4809,7 +4971,7 @@
   .toggle-thumb {
     width: 18px;
     height: 18px;
-    border-radius: 50%;
+    border-radius: 0;
     background: var(--fg-2);
     transition:
       transform 0.15s ease,
@@ -4832,7 +4994,7 @@
     border-top: 1px solid var(--bg-0);
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 1280px) {
     .collapse-pair {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4869,18 +5031,22 @@
     transition: background 0.12s ease;
   }
 
-  .collapse-head:hover:not(.desktop-static) {
-    background: var(--surface-control);
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .collapse-head:hover:not(.desktop-static) {
+      background: var(--surface-control);
+      border-color: transparent;
+    }
   }
 
   .collapse-head.desktop-static {
     cursor: default;
   }
 
-  .collapse-head.desktop-static:hover {
-    background: var(--surface-card);
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .collapse-head.desktop-static:hover {
+      background: var(--surface-card);
+      border-color: transparent;
+    }
   }
 
   .collapse-head:active {
@@ -4897,7 +5063,7 @@
   }
 
   .collapse-title {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
     letter-spacing: 0.14em;
     color: var(--fg-0);
@@ -4914,9 +5080,9 @@
 
   .collapse-summary {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
     text-align: right;
     min-width: 0;
@@ -4979,9 +5145,11 @@
     line-height: 1;
   }
 
-  .learn-center-btn:hover:not(:disabled) {
-    background: #3a3406;
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .learn-center-btn:hover:not(:disabled) {
+      background: #3a3406;
+      border-color: transparent;
+    }
   }
 
   .learn-center-btn:active:not(:disabled) {
@@ -4994,15 +5162,15 @@
   }
 
   .learn-main {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
   }
 
   .learn-sub {
-    font-size: 9px;
+    font-size: var(--text-2xs);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     opacity: 0.75;
   }
 
@@ -5024,14 +5192,16 @@
     background: #1b1b1b;
     border: none;
     border-radius: 0;
-    font-size: 13px;
+    font-size: var(--text-md);
     font-weight: 800;
     color: var(--fg-1);
   }
 
-  .dest-nav-btn:hover:not(:disabled) {
-    background: #262626;
-    color: var(--fg-0);
+  @media (hover: hover) and (pointer: fine) {
+    .dest-nav-btn:hover:not(:disabled) {
+      background: #262626;
+      color: var(--fg-0);
+    }
   }
 
   .dest-nav-btn:active:not(:disabled) {
@@ -5072,12 +5242,16 @@
     pointer-events: none;
   }
 
-  .dest-center-btn:hover {
-    background: var(--surface-control-hover);
+  @media (hover: hover) and (pointer: fine) {
+    .dest-center-btn:hover {
+      background: var(--surface-control-hover);
+    }
   }
 
-  .dest-center-btn:hover::after {
-    border-color: transparent transparent var(--section-accent) transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .dest-center-btn:hover::after {
+      border-color: transparent transparent var(--section-accent) transparent;
+    }
   }
 
   .dest-center-btn:active {
@@ -5102,9 +5276,9 @@
   }
 
   .dest-center-val {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
     line-height: 1.15;
     min-width: 0;
@@ -5134,9 +5308,9 @@
 
   .dest-center-count {
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--section-accent);
     line-height: 1;
     flex-shrink: 0;
@@ -5150,7 +5324,7 @@
     flex-shrink: 0;
     border: none;
     border-radius: 0;
-    font-size: 16px;
+    font-size: var(--text-lg);
     font-weight: 800;
     line-height: 1;
   }
@@ -5165,8 +5339,10 @@
     color: var(--section-accent);
   }
 
-  .dest-strip-act.act-add:hover {
-    background: #262626;
+  @media (hover: hover) and (pointer: fine) {
+    .dest-strip-act.act-add:hover {
+      background: #262626;
+    }
   }
 
   .dest-strip-act.act-del {
@@ -5174,8 +5350,10 @@
     color: #ff8a8f;
   }
 
-  .dest-strip-act.act-del:hover {
-    background: #4a0c10;
+  @media (hover: hover) and (pointer: fine) {
+    .dest-strip-act.act-del:hover {
+      background: #4a0c10;
+    }
   }
 
   .shaping-stack {
@@ -5214,10 +5392,12 @@
       transform 0.08s ease;
   }
 
-  .curve-center-btn:hover:not(:disabled) {
-    background: #0b0b0b;
-    border-color: var(--accent-cyan);
-    filter: brightness(1.12);
+  @media (hover: hover) and (pointer: fine) {
+    .curve-center-btn:hover:not(:disabled) {
+      background: #0b0b0b;
+      border-color: var(--accent-cyan);
+      filter: brightness(1.12);
+    }
   }
 
   .curve-center-btn:active:not(:disabled) {
@@ -5276,7 +5456,7 @@
   .curve-rel-main {
     font-size: clamp(9.5px, 3.2cqi, 11px);
     font-weight: 900;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   }
@@ -5299,7 +5479,7 @@
     background: #111111;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
   }
 
@@ -5318,11 +5498,81 @@
     height: 100%;
   }
 
+  .empty-detail {
+    --empty-bg: color-mix(in srgb, var(--surface-panel) 48%, var(--stage-bg));
+    --empty-fade: calc(var(--empty-grid) * 3);
+    position: relative;
+    width: 100%;
+    padding: var(--empty-grid) 0;
+    gap: var(--empty-grid);
+    background-color: var(--empty-bg);
+    background-image: radial-gradient(
+      circle,
+      color-mix(in srgb, var(--section-accent) 18%, transparent) 1px,
+      transparent 1px
+    );
+    background-size: var(--empty-grid) var(--empty-grid);
+    background-position: 50% 50%;
+  }
+
+  .empty-detail::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to bottom, var(--empty-bg) 0%, transparent var(--empty-fade)),
+      linear-gradient(to top, var(--empty-bg) 0%, transparent var(--empty-fade)),
+      linear-gradient(to right, var(--empty-bg) 0%, transparent var(--empty-fade)),
+      linear-gradient(to left, var(--empty-bg) 0%, transparent var(--empty-fade));
+  }
+
   .empty-title {
-    font-size: 13px;
-    font-weight: 700;
-    color: var(--fg-1);
-    letter-spacing: 0.08em;
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(var(--empty-grid) * 17);
+    max-width: 100%;
+    height: var(--empty-grid);
+    line-height: var(--empty-grid);
+    background: var(--empty-bg);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    color: var(--fg-2);
+    letter-spacing: 0.1em;
+    white-space: nowrap;
+  }
+
+  .empty-cta-btn {
+    position: relative;
+    z-index: 1;
+    width: calc(var(--empty-grid) * 11);
+    height: calc(var(--empty-grid) * 3);
+    min-height: calc(var(--empty-grid) * 3);
+    padding: 0 var(--empty-grid);
+    border: none;
+    border-radius: 0;
+    background: var(--btn-accent-bg);
+    color: var(--section-on-accent);
+    font-size: var(--text-sm);
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .empty-cta-btn:hover:not(:disabled) {
+      background: var(--btn-accent-bg);
+      border-color: transparent;
+      filter: brightness(1.12);
+    }
+  }
+
+  .empty-cta-btn:active:not(:disabled) {
+    transform: none;
+    filter: brightness(1.18);
   }
 
   .truncate {

@@ -156,9 +156,9 @@
   .curve-meta {
     display: flex;
     justify-content: space-between;
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-2);
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
   }
 
   .inv {

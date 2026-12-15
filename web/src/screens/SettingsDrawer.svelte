@@ -1,6 +1,11 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { slide } from "svelte/transition";
-  import { greipr, type SelectOption } from "@/state/greiprStore.svelte";
+  import {
+    greipr,
+    type SelectOption,
+    type SettingsPanelId,
+  } from "@/state/greiprStore.svelte";
   import OptionStepper from "@/components/OptionStepper.svelte";
   import NumberStepper from "@/components/NumberStepper.svelte";
   import ScrollArea from "@/components/ScrollArea.svelte";
@@ -11,9 +16,25 @@
   const diag = $derived(snap?.diagnostics);
   const devInfo = $derived(snap?.dt2_device_info);
 
-  type SettingsPanel = "ports" | "dt2" | "engine" | "clock" | null;
+  type SettingsPanel = SettingsPanelId | null;
   let openPanel = $state<SettingsPanel>(null);
   let bodyEl = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    const req = greipr.settingsPanelRequest;
+    if (req !== null) {
+      openPanel = req === "none" ? null : req;
+      greipr.settingsPanelRequest = null;
+    }
+  });
+
+  $effect(() => {
+    greipr.settingsActivePanel = openPanel;
+  });
+
+  onDestroy(() => {
+    greipr.settingsActivePanel = null;
+  });
 
   function togglePanel(panel: Exclude<SettingsPanel, null>) {
     openPanel = openPanel === panel ? null : panel;
@@ -79,6 +100,11 @@
     { value: "off", code: "OFF", label: "Off (Block Unmapped)" },
     { value: "notes", code: "NOTE", label: "Notes Only" },
     { value: "all", code: "ALL", label: "All Messages" },
+  ];
+
+  const SYNC_ON_PC_OPTIONS: SelectOption[] = [
+    { value: "off", code: "OFF", label: "Off (Manual Sync)" },
+    { value: "on", code: "ON", label: "On (Sync on Program Change)" },
   ];
 
   const CLOCK_SRC_OPTIONS: SelectOption[] = [
@@ -149,6 +175,14 @@
         {/if}
       </div>
       <div class="subnav-actions">
+        <button
+          type="button"
+          class="subnav-btn step-0"
+          onclick={() => greipr.openManual("setup")}
+          title="Open Greipr Web Manual"
+        >
+          MANUAL
+        </button>
         <button
           type="button"
           class="subnav-btn step-1"
@@ -301,11 +335,13 @@
       <section
         class="collapse-group"
         data-panel="dt2"
+        data-tour="stng-dt2"
         class:open={openPanel === "dt2"}
       >
         <button
           type="button"
           class="collapse-head"
+          data-tour="stng-dt2-head"
           aria-expanded={openPanel === "dt2"}
           onclick={() => togglePanel("dt2")}
         >
@@ -518,32 +554,44 @@
                       passthrough: val as GreiprConfig["passthrough"],
                     })}
                 />
+                <OptionStepper
+                  label="SYNC ON PC"
+                  value={cfg.sync_on_pc ? "on" : "off"}
+                  options={SYNC_ON_PC_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      sync_on_pc: val === "on",
+                    })}
+                />
+              </div>
+
+              <div class="info-bar" class:ok={greipr.wakeLockActive}>
+                <span>KEEP AWAKE</span>
+                <span>{greipr.wakeLockActive ? "ACTIVE" : "OFF"}</span>
               </div>
 
               <button
                 type="button"
-                role="switch"
-                aria-checked={cfg.sync_on_pc}
-                class="toggle-row"
-                class:on={cfg.sync_on_pc}
+                class="flush-row-btn danger"
                 onclick={() =>
-                  greipr.updateConfig({ sync_on_pc: !cfg.sync_on_pc })}
+                  greipr.askConfirm({
+                    title: "RESET ALL APP DATA?",
+                    message:
+                      "This will permanently delete all saved profiles, settings, MIDI port bindings, and the current session, then reload the app.",
+                    confirmLabel: "WIPE ALL",
+                    danger: true,
+                    onConfirm: () => greipr.resetAllAppData(),
+                  })}
               >
-                <span class="toggle-label">SYNC ON PROGRAM CHANGE</span>
-                <span
-                  class="toggle-track"
-                  class:on={cfg.sync_on_pc}
-                  aria-hidden="true"
-                >
-                  <span class="toggle-thumb"></span>
-                </span>
+                <span>RESET ALL DATA</span>
+                <span class="row-sub">WIPE STORAGE</span>
               </button>
             </div>
           </div>
         {/if}
       </section>
 
-      <!-- 4. CLOCK & SYSTEM -->
+      <!-- 4. CLOCK -->
       <section
         class="collapse-group"
         data-panel="clock"
@@ -555,7 +603,7 @@
           aria-expanded={openPanel === "clock"}
           onclick={() => togglePanel("clock")}
         >
-          <span class="collapse-title">CLOCK & SYSTEM</span>
+          <span class="collapse-title">CLOCK</span>
           <span class="collapse-right">
             <span class="collapse-summary tabular truncate">
               {clockSummary}
@@ -612,31 +660,79 @@
                 <span>TAP TEMPO</span>
                 <span class="row-sub tabular">{greipr.bpm.toFixed(1)} BPM</span>
               </button>
+            </div>
+          </div>
+        {/if}
+      </section>
 
-              <div class="info-bar">
-                <span>
-                  WAKE LOCK: {greipr.wakeLockActive ? "ACTIVE" : "OFF"}
-                </span>
-                <span>
-                  SYNC FSM: {(snap?.sync.fsm ?? "IDLE").toUpperCase()}
-                </span>
-              </div>
+      <!-- 5. GUIDE, MANUAL & DEMO -->
+      <section
+        class="collapse-group"
+        data-panel="guide"
+        class:open={openPanel === "guide"}
+      >
+        <button
+          type="button"
+          class="collapse-head"
+          aria-expanded={openPanel === "guide"}
+          onclick={() => togglePanel("guide")}
+        >
+          <span class="collapse-title">GUIDE & DEMO</span>
+          <span class="collapse-right">
+            <span class="collapse-summary tabular truncate">
+              MANUAL · TOUR · DEMO
+            </span>
+            <svg
+              class="collapse-chevron"
+              class:open={openPanel === "guide"}
+              viewBox="0 0 12 8"
+              width="12"
+              height="8"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M1.5 1.5L6 6L10.5 1.5"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              />
+            </svg>
+          </span>
+        </button>
+
+        {#if openPanel === "guide"}
+          <div class="collapse-body" transition:slide={{ duration: 140 }}>
+            <div class="panel-stack">
+              <button
+                type="button"
+                class="flush-row-btn accent"
+                onclick={() => greipr.openManual("setup")}
+              >
+                <span>OPEN WEB MANUAL</span>
+                <span class="row-sub">?MANUAL</span>
+              </button>
 
               <button
                 type="button"
-                class="flush-row-btn danger"
+                class="flush-row-btn"
+                onclick={() => greipr.startTour(0)}
+              >
+                <span>REPLAY ONBOARDING TOUR</span>
+                <span class="row-sub">INTERACTIVE</span>
+              </button>
+
+              <button
+                type="button"
+                class="flush-row-btn"
                 onclick={() =>
-                  greipr.askConfirm({
-                    title: "RESET ALL APP DATA?",
-                    message:
-                      "This will permanently delete all saved profiles, settings, MIDI port bindings, and the current session, then reload the app.",
-                    confirmLabel: "WIPE ALL",
-                    danger: true,
-                    onConfirm: () => greipr.resetAllAppData(),
+                  void greipr.loadDemoProfile({
+                    onLoaded: () => greipr.setTab("CTRL"),
                   })}
               >
-                <span>RESET ALL DATA</span>
-                <span class="row-sub">WIPE STORAGE</span>
+                <span>LOAD DEMO PROFILE</span>
+                <span class="row-sub">DEMO SHOWCASE</span>
               </button>
             </div>
           </div>
@@ -649,9 +745,6 @@
 
 <style>
   .settings-page {
-    --subnav-row-h: 44px;
-    --subnav-btn-w: 76px;
-    --inspector-row-h: 48px;
     width: 100%;
     height: 100%;
     background: var(--bg-0);
@@ -662,7 +755,7 @@
 
   @media (max-width: 440px) {
     .settings-page {
-      --subnav-btn-w: 66px;
+      --subnav-btn-w: var(--subnav-btn-w-sm);
     }
   }
 
@@ -696,9 +789,9 @@
   }
 
   .subnav-title {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
   }
 
@@ -709,9 +802,9 @@
   }
 
   .header-warn-tag {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     padding: 2px 6px;
     background: #2a2604;
     color: var(--accent-amber);
@@ -720,7 +813,9 @@
   .subnav-actions {
     display: flex;
     align-items: stretch;
-    gap: 0;
+    gap: 1px;
+    padding-left: 1px;
+    background: var(--bg-0);
     flex-shrink: 0;
   }
 
@@ -731,9 +826,9 @@
     padding: 0 4px;
     border: none;
     border-radius: 0;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.07em;
     color: var(--fg-0);
     white-space: nowrap;
     flex-shrink: 0;
@@ -741,13 +836,20 @@
 
   @media (max-width: 440px) {
     .subnav-btn {
-      font-size: 10px;
-      letter-spacing: 0.03em;
+      font-size: var(--text-xs);
+      letter-spacing: 0.05em;
     }
   }
 
-  .subnav-btn:hover:not(:disabled) {
-    filter: brightness(1.14);
+  @media (hover: hover) and (pointer: fine) {
+    .subnav-btn:hover:not(:disabled) {
+      filter: brightness(1.14);
+    }
+  }
+
+  .subnav-btn.step-0 {
+    background: #141414;
+    color: var(--fg-0);
   }
 
   .subnav-btn.step-1 {
@@ -803,9 +905,11 @@
     transition: background 0.12s ease;
   }
 
-  .collapse-head:hover:not(:disabled) {
-    background: #202020;
-    border-color: transparent;
+  @media (hover: hover) and (pointer: fine) {
+    .collapse-head:hover:not(:disabled) {
+      background: #202020;
+      border-color: transparent;
+    }
   }
 
   .collapse-head:active {
@@ -813,7 +917,7 @@
   }
 
   .collapse-title {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
     letter-spacing: 0.14em;
     color: var(--fg-0);
@@ -829,9 +933,9 @@
   }
 
   .collapse-summary {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
     text-align: right;
     min-width: 0;
@@ -873,7 +977,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-1);
   }
 
@@ -893,13 +997,13 @@
   }
 
   .status-title {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
   }
 
   .status-desc {
-    font-size: 11px;
+    font-size: var(--text-sm);
     color: var(--fg-1);
     line-height: 1.45;
   }
@@ -910,7 +1014,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 11px;
+    font-size: var(--text-sm);
   }
 
   .info-bar {
@@ -921,9 +1025,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
   }
 
@@ -938,9 +1042,9 @@
     background: #141414;
     display: flex;
     align-items: center;
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
   }
 
@@ -975,7 +1079,7 @@
   }
 
   .port-name {
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 700;
     color: var(--fg-0);
   }
@@ -987,9 +1091,9 @@
   }
 
   .ptag {
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-2);
   }
 
@@ -1009,9 +1113,9 @@
     background: #242424;
     border: none;
     border-radius: 0;
-    font-size: 12px;
+    font-size: var(--text-sm);
     font-weight: 900;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-0);
     flex-shrink: 0;
   }
@@ -1034,8 +1138,10 @@
     color: var(--fg-2);
   }
 
-  .slot-pick-btn:hover {
-    filter: brightness(1.15);
+  @media (hover: hover) and (pointer: fine) {
+    .slot-pick-btn:hover {
+      filter: brightness(1.15);
+    }
   }
 
   .slot-pick-btn:active {
@@ -1060,16 +1166,16 @@
   }
 
   .meta-val {
-    font-size: 14px;
+    font-size: var(--text-md);
     font-weight: 900;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--fg-0);
   }
 
   .meta-lbl {
-    font-size: 10.5px;
+    font-size: var(--text-xs);
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     color: var(--fg-2);
   }
 
@@ -1091,7 +1197,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11.5px;
+    font-size: var(--text-sm);
   }
 
   .trk-num {
@@ -1111,77 +1217,6 @@
     gap: 6px;
   }
 
-  .toggle-row {
-    width: 100%;
-    height: var(--inspector-row-h);
-    min-height: var(--inspector-row-h);
-    padding: 0 14px;
-    background: var(--surface-control);
-    border: none;
-    border-radius: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    cursor: pointer;
-    transition: background 0.12s ease;
-  }
-
-  .toggle-row:hover {
-    background: var(--surface-control-hover);
-  }
-
-  .toggle-row:active {
-    transform: none;
-  }
-
-  .toggle-row.on {
-    background: #242424;
-  }
-
-  .toggle-label {
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    color: var(--fg-1);
-    text-transform: uppercase;
-  }
-
-  .toggle-row.on .toggle-label {
-    color: var(--fg-0);
-  }
-
-  .toggle-track {
-    width: 44px;
-    height: 24px;
-    border-radius: 999px;
-    background: #242424;
-    padding: 3px;
-    display: inline-flex;
-    align-items: center;
-    flex-shrink: 0;
-    transition: background 0.15s ease;
-  }
-
-  .toggle-track.on {
-    background: var(--fg-0);
-  }
-
-  .toggle-thumb {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--fg-2);
-    transition:
-      transform 0.15s ease,
-      background 0.15s ease;
-  }
-
-  .toggle-track.on .toggle-thumb {
-    transform: translateX(20px);
-    background: #000000;
-  }
-
   .flush-row-btn {
     width: 100%;
     height: var(--inspector-row-h);
@@ -1194,15 +1229,17 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     font-weight: 800;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
     color: var(--fg-0);
     text-transform: uppercase;
   }
 
-  .flush-row-btn:hover:not(:disabled) {
-    background: var(--surface-control-hover);
+  @media (hover: hover) and (pointer: fine) {
+    .flush-row-btn:hover:not(:disabled) {
+      background: var(--surface-control-hover);
+    }
   }
 
   .flush-row-btn:active:not(:disabled) {
@@ -1231,9 +1268,9 @@
   }
 
   .row-sub {
-    font-size: 11.5px;
+    font-size: var(--text-sm);
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
     opacity: 0.72;
   }
 

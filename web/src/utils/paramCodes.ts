@@ -329,7 +329,7 @@ export const PARAM_LABEL: Record<string, string> = {
   "meta.snap_slot": "Select Snapshot Slot",
   "meta.arm": "Arm / Safe",
   "meta.sync": "Sync Digitakt II",
-  "meta.push_fdbk": "Push Feedback LEDs",
+  "meta.push_fdbk": "Push Feedback",
   "meta.panic": "Panic Reset",
   "meta.morph": "Morph Snapshot",
 

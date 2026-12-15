@@ -415,4 +415,52 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     expect(snapAfterNewMap.snapshots[0].count).toBe(2);
     expect(snapAfterNewMap.mappings[1].primary_val).not.toBeNull();
   });
+
+  it('keeps mapping and feedback names empty on create, clear, and YAML round-trip', () => {
+    engine.addMapping({
+      name: 'CUSTOM NAME',
+      enabled: true,
+      source: { port: 2, type: 'cc', channel: 1, number: 10 },
+      targets: [{ track: 1, parameter_id: 'filter.frequency', mode: 'absolute', min: 0, max: 127 }],
+    });
+    engine.addFeedback({
+      name: 'LED RULE',
+      enabled: true,
+      source: { track: 1, parameter_id: 'filter.frequency' },
+      dests: [
+        {
+          port: 2,
+          type: 'cc',
+          channel: 1,
+          number: 10,
+          mode: 'value',
+          min: 0,
+          max: 127,
+          threshold: 1,
+          out_val: 127,
+          invert: false,
+        },
+      ],
+    });
+
+    // Clear both names back to empty string
+    const m0 = engine.getSnapshot().mappings[0];
+    const r0 = engine.getSnapshot().feedback_rules[0];
+    engine.replaceMapping(0, { ...m0, name: '' });
+    engine.replaceFeedback(0, { ...r0, name: '' });
+
+    let snap = engine.getSnapshot();
+    expect(snap.mappings[0].name).toBe('');
+    expect(snap.feedback_rules[0].name).toBe('');
+
+    // YAML round-trip preserves empty names
+    const exported = engine.exportProfile();
+    const yaml = engine.serializeYamlProfile(exported);
+    const parsed = engine.parseYamlProfile(yaml);
+    expect(parsed.ok).toBe(true);
+    engine.loadProfile(parsed.data!);
+    snap = engine.getSnapshot();
+    expect(snap.mappings[0].name).toBe('');
+    expect(snap.feedback_rules[0].name).toBe('');
+  });
 });

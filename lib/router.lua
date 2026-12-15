@@ -1656,13 +1656,6 @@ function Router:export_config()
       out[k] = v
     end
   end
-  if self.snap_exclude and next(self.snap_exclude) ~= nil then
-    local excl = {}
-    for k, v in pairs(self.snap_exclude) do
-      if v == true then excl[k] = true end
-    end
-    out.snap_exclude = excl
-  end
   return out
 end
 

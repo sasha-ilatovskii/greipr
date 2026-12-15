@@ -18,7 +18,7 @@ export default defineConfig({
         name: 'Greipr — Digitakt II MIDI Mediator',
         short_name: 'Greipr',
         description:
-          'Jump-free pickup takeover, multi-destination macros, snapshots, LED feedback & read-only SysEx sync for Elektron Digitakt II.',
+          'Jump-free pickup takeover, multi-destination macros, snapshots, MIDI feedback & read-only SysEx sync for Elektron Digitakt II.',
         theme_color: '#000000',
         background_color: '#000000',
         display: 'standalone',
