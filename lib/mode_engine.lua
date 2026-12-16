@@ -100,6 +100,128 @@ local function close_gate_for_mapping(r, mapping, now)
   return changed
 end
 
+local function resolve_rollback_target(r, target)
+  if not target or not target.parameter_id then return nil, nil end
+  local key = r:state_key(target)
+  if not key then return nil, nil end
+  local trk = target.track
+  if trk == "current" then
+    local at = tonumber(r.active_track)
+    if at and at >= 1 and at <= 16 then
+      trk = at
+    end
+  end
+  return key, { track = trk, parameter_id = target.parameter_id }
+end
+
+function M.on_pattern_change(r, from_slot, to_slot)
+  if from_slot ~= nil and to_slot ~= nil and from_slot == to_slot then
+    return 0
+  end
+  r.pending_pattern_rollbacks = r.pending_pattern_rollbacks or {}
+  local deferred = 0
+
+  local function record_deferred(target, restore_val)
+    if from_slot == nil or restore_val == nil or not target or not target.parameter_id then
+      return
+    end
+    if r.meta and r.meta.is_meta_target(target) then
+      return
+    end
+    local key, concrete = resolve_rollback_target(r, target)
+    if not key or not concrete then return end
+    local cur = r.param_state and r.param_state[key]
+    if cur == nil or cur == restore_val then
+      return
+    end
+    local bucket = r.pending_pattern_rollbacks[from_slot]
+    if not bucket then
+      bucket = {}
+      r.pending_pattern_rollbacks[from_slot] = bucket
+    end
+    if bucket[key] == nil then
+      bucket[key] = { key = key, target = concrete, value = restore_val }
+      deferred = deferred + 1
+    end
+  end
+
+  for _, m in ipairs(r.mappings or {}) do
+    local gate_held = (r.touch_gate_held and r.touch_gate_held[m.id] == true)
+      or (r.gate_deadlines and r.gate_deadlines[m.id] ~= nil)
+    for idx, target in ipairs(m.targets or {}) do
+      if target.parameter_id and not (r.meta and r.meta.is_meta_target(target)) then
+        local pkey = (idx == 1) and m.id or (tostring(m.id) .. ":" .. tostring(idx))
+        local ast = r.attractor_state and r.attractor_state[pkey]
+        local prev = r.momentary_prev and r.momentary_prev[pkey]
+        if ast then
+          if target.attr_return == true and ast.base_val ~= nil then
+            record_deferred(target, ast.base_val)
+          end
+          r.attractor_state[pkey] = nil
+          if r.momentary_prev then r.momentary_prev[pkey] = nil end
+        elseif prev ~= nil then
+          if gate_held or (r.button_held and r.button_held[pkey]) then
+            record_deferred(target, prev)
+          end
+          r.momentary_prev[pkey] = nil
+        end
+        if r.button_held then r.button_held[pkey] = nil end
+        if r.rel_base then r.rel_base[pkey] = nil end
+        if r.pickup_state then r.pickup_state[pkey] = nil end
+        if r.scale_state then r.scale_state[pkey] = nil end
+      end
+    end
+    if r.touch_gate_held then r.touch_gate_held[m.id] = nil end
+    if r.gate_deadlines then r.gate_deadlines[m.id] = nil end
+  end
+
+  if r.attractor_state then
+    for pkey, ast in pairs(r.attractor_state) do
+      if ast and ast.target and ast.target.attr_return == true and ast.base_val ~= nil then
+        record_deferred(ast.target, ast.base_val)
+      end
+      r.attractor_state[pkey] = nil
+    end
+  end
+
+  return deferred
+end
+
+function M.flush_pending_pattern_rollbacks(r, slot)
+  if slot == nil or not r.pending_pattern_rollbacks then return 0 end
+  local bucket = r.pending_pattern_rollbacks[slot]
+  if not bucket or next(bucket) == nil then
+    r.pending_pattern_rollbacks[slot] = nil
+    return 0
+  end
+  if not r.config.armed then
+    return 0
+  end
+  local keys = {}
+  for k in pairs(bucket) do
+    keys[#keys + 1] = k
+  end
+  table.sort(keys)
+  local sent = 0
+  local remaining = nil
+  for _, k in ipairs(keys) do
+    local entry = bucket[k]
+    if entry and entry.target and entry.value ~= nil then
+      if r:send_target(entry.target, entry.value, nil) ~= nil then
+        sent = sent + 1
+      else
+        remaining = remaining or {}
+        remaining[k] = entry
+      end
+    end
+  end
+  r.pending_pattern_rollbacks[slot] = remaining
+  if sent > 0 then
+    r.on_change("pc_rollbacks_flushed")
+  end
+  return sent
+end
+
 function M.route_mapping(r, mapping, event)
   local mc = r.mc
   local recorded_mru = false

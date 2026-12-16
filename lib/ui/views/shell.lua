@@ -1047,7 +1047,8 @@ local function render_settings_overlay(nodes, ov)
   nodes[#nodes + 1] = { type = "rect", x = 0, y = 0, w = 128, h = 64, level = 0 }
   -- White header bar (y=0..6)
   nodes[#nodes + 1] = { type = "rect", x = 0, y = 0, w = 128, h = 7, level = 15 }
-  nodes[#nodes + 1] = { type = "text", x = 2, y = 6, face = 25, size = 6, text = "SETTINGS", level = 0 }
+  local stng_title = ov.version and ("SETTINGS v" .. tostring(ov.version)) or "SETTINGS"
+  nodes[#nodes + 1] = { type = "text", x = 2, y = 6, face = 25, size = 6, text = stng_title, level = 0 }
   nodes[#nodes + 1] = {
     type = "text",
     x = 126,

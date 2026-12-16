@@ -162,6 +162,13 @@
   const clockSummary = $derived(
     `${Math.round(greipr.bpm)} BPM · ${greipr.clockLocked ? "0xF8" : greipr.clockSource === "auto" ? "AUTO" : "MANL"}`,
   );
+
+  const appVersion = __APP_VERSION__;
+  const buildMeta =
+    __GIT_SHA__ && __GIT_SHA__ !== "dev"
+      ? `${__GIT_SHA__} · ${__BUILD_DATE__}`
+      : __BUILD_DATE__;
+  const releasesUrl = "https://github.com/sasha-ilatovskii/greipr/releases";
 </script>
 
 <div class="settings-page">
@@ -738,6 +745,26 @@
           </div>
         {/if}
       </section>
+
+      <!-- VERSION / BUILD INFO -->
+      <div class="version-bar" data-panel="version">
+        <div class="version-left">
+          <span class="version-name">GREIPR</span>
+          <span class="version-tag tabular">v{appVersion}</span>
+        </div>
+        <div class="version-right">
+          <span class="version-meta tabular">{buildMeta}</span>
+          <a
+            class="version-link"
+            href={releasesUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="View Greipr releases and changelog on GitHub"
+          >
+            RELEASES ↗
+          </a>
+        </div>
+      </div>
       </div>
     </div>
   </ScrollArea>
@@ -1278,5 +1305,69 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* Version / Build Footer Bar */
+  .version-bar {
+    width: 100%;
+    min-height: var(--inspector-row-h);
+    padding: 8px 14px;
+    background: #101010;
+    border-top: 1px solid var(--surface-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .version-left {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .version-name {
+    font-size: var(--text-sm);
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    color: var(--fg-2);
+  }
+
+  .version-tag {
+    font-size: var(--text-sm);
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: var(--fg-0);
+  }
+
+  .version-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .version-meta {
+    font-size: var(--text-xs);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--fg-3);
+  }
+
+  .version-link {
+    font-size: var(--text-xs);
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    color: var(--fg-1);
+    text-decoration: none;
+    padding: 3px 6px;
+    background: #1b1b1b;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .version-link:hover {
+      background: #282828;
+      color: var(--fg-0);
+    }
   }
 </style>

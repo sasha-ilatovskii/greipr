@@ -332,6 +332,13 @@ function M.check_timeouts(r)
   if r.flush_pending_recall then
     r:flush_pending_recall(now)
   end
+  if r.pending_pc_settle_at and now >= r.pending_pc_settle_at then
+    r.pending_pc_settle_at = nil
+    local flushed = r.flush_pending_pattern_rollbacks and r:flush_pending_pattern_rollbacks(r.current_pattern) or 0
+    if flushed > 0 and r.pending_pc_sync_at then
+      r.pending_pc_sync_at = math.max(r.pending_pc_sync_at, now + (r.PC_ROLLBACK_SYNC_GAP_MS or 40))
+    end
+  end
   if r.pending_pc_sync_at and now >= r.pending_pc_sync_at then
     r.pending_pc_sync_at = nil
     r.last_pc_sync_at = now
@@ -413,7 +420,7 @@ function M.check_timeouts(r)
   local poll_ms = poll_active_track_ms(r)
   if poll_ms and needs_active_track_poll(r)
     and r.pending_sync == nil and sync_queue_empty(q)
-    and not r.pending_pc_sync_at and not r.boot_check_pending
+    and not r.pending_pc_settle_at and not r.pending_pc_sync_at and not r.boot_check_pending
     and not r.boot_no_dt2 and r:is_dt2_connected() then
     if now >= (r.next_active_track_poll_at or 0) and sync_gap_ready(r, now) then
       local last_midi = r.last_dt2_midi_at or (r.last_dt2_raw_event and r.last_dt2_raw_event.timestamp_ms)
@@ -660,6 +667,9 @@ function M.handle_sysex(r, frame)
     local ap = r.sx.extract_active_pattern_from_settings(frame)
     if ap ~= nil then
       r.last_sync_slot = ap
+      if r.pending_pc_settle_at == nil then
+        r.current_pattern = ap
+      end
     end
     local prev_at = r.active_track
     local at = r.sx.extract_active_track_from_settings(frame)
@@ -790,6 +800,9 @@ function M.handle_sysex(r, frame)
   else
     r.last_sync_kind = "slot"
     r.last_sync_slot = frame.slot
+    if frame.type == r.sx.PATTERN_KIT_RESPONSE and r.current_pattern == nil and frame.slot ~= nil then
+      r.current_pattern = frame.slot
+    end
     r.last_sync_status = string.format("%s (%d)", r.sx.format_slot(frame.slot), total_count)
   end
   if not is_pat_kit and not (pending and pending.silent) then

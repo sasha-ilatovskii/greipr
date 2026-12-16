@@ -20,6 +20,7 @@ end
 
 local gestures = load_local("input_gestures", "lib.ui.input_gestures")
 local catalog = load_local("catalog", "lib.ui.catalog")
+local version_info = load_local("../version", "lib.version")
 
 M.SECTIONS = {
   { id = "PRFL", short = "P", title = "PROFILES" },
@@ -2662,6 +2663,7 @@ function Model:build_settings_overlay()
     mcfg = r.dt2_midi_config,
     diag = r.get_dt2_diagnostics and r:get_dt2_diagnostics() or { ready = false, ok = false, issues = {} },
     reading = (r.pending_sync ~= nil and r.pending_sync.expected_type == self.sx.PROJECT_SETTINGS_RESPONSE),
+    version = version_info and version_info.version or nil,
   }
 end
 

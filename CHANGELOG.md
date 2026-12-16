@@ -1,0 +1,55 @@
+# Changelog
+
+All notable changes to Greipr are documented in this file.
+
+## [v0.5.1] - 2026-12-16
+
+### Features
+
+- **settings:** Display app version, build metadata and GitHub Releases link in Web and norns Settings
+
+### Fixes
+
+- **router:** Defer gate, momentary and glide rollbacks across Program Change and flush on pattern return
+
+## [v0.5.0] - 2026-12-15
+
+### Features
+
+- **web:** Offline manual, interactive onboarding tour & demo profile showcase
+- **web:** PixelCode font, pixel-grid scale, sharp hardware UI, `:` notation & empty-name workflow
+
+### UI & Improvements
+
+- **web:** Split layout, empty states, pane borders, and live snapshot UI polish
+
+## [v0.4.0] - 2026-12-14
+
+### Features
+
+- **snapshots:** Batched recall/morph, per-slot scope inspector, `last_sync_pool`, and bulk watch
+- **web:** LIVE HUD snapshot recall ticker, overlay scrollbars, paired desktop quads, rail collapse & GitHub Pages Web PWA deployment
+
+## [v0.3.2] - 2026-12-14
+
+### Fixes
+
+- **web:** Prevent CTRL and FDBK list rows from shrinking instead of scrolling
+
+## [v0.3.1] - 2026-12-13
+
+### Features
+
+- **web:** Keep left nav bar visible in landscape, highlight active mapping, and show draft row in list
+
+## [v0.3.0] - 2026-12-13
+
+### Features
+
+- **web:** Greipr Web/PWA port, YAML profiles, touch hardware UI & 3-color Bayer-dithered Live visuals
+
+## [v0.2.0] - 2026-12-10
+
+### Features
+
+- Unified 7 mapping modes, relative range offsets (`dMIN`/`dMAX`), `CUR` track sync & auto-channel fallback, declarative profile loading on norns
