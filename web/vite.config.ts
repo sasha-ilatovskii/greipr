@@ -2,12 +2,38 @@ import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { VitePWA } from 'vite-plugin-pwa';
 import path from 'node:path';
+import fs from 'node:fs';
+import { execSync } from 'node:child_process';
 
 const repoRoot = path.resolve(__dirname, '..');
 const base = process.env.VITE_BASE || './';
 
+const pkg = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'),
+) as { version?: string };
+const appVersion = pkg.version || '0.0.0';
+
+let gitSha = 'dev';
+try {
+  gitSha = execSync('git rev-parse --short HEAD', {
+    cwd: repoRoot,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+    .toString()
+    .trim() || 'dev';
+} catch {
+  gitSha = 'dev';
+}
+
+const buildDate = new Date().toISOString().slice(0, 10);
+
 export default defineConfig({
   base,
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+    __GIT_SHA__: JSON.stringify(gitSha),
+    __BUILD_DATE__: JSON.stringify(buildDate),
+  },
   plugins: [
     svelte(),
     VitePWA({

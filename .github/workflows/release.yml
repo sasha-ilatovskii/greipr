@@ -1,0 +1,74 @@
+name: Publish GitHub Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/package.json"
+      - "lib/version.lua"
+      - "CHANGELOG.md"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve version and extract changelog
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="v$(node -p "require('./web/package.json').version")"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VERSION}"
+
+          if gh release view "${VERSION}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${VERSION} already exists — skipping."
+            exit 0
+          fi
+
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            const esc = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            let notes = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const txt = fs.readFileSync("CHANGELOG.md", "utf8");
+              const re = new RegExp(`^## \\[${esc}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|(?![\\s\\S]))`, "m");
+              const m = txt.match(re);
+              if (m) notes = m[1].trim();
+            }
+            if (!notes) {
+              notes = `Release ${ver} of Greipr.`;
+            }
+            fs.writeFileSync("release_notes.md", notes + "\n", "utf8");
+          ' "${VERSION}"
+          cat release_notes.md
+
+      - name: Create GitHub Release
+        if: steps.meta.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.meta.outputs.version }}" \
+            --target main \
+            --title "Greipr ${{ steps.meta.outputs.version }}" \
+            --notes-file release_notes.md

@@ -25,6 +25,7 @@ local meta_engine = load_local("meta_engine", "lib.meta_engine")
 local profile_validator = load_local("profile_validator", "lib.profile_validator")
 
 local PC_SYNC_DEBOUNCE_MS = 120
+local PC_ROLLBACK_SYNC_GAP_MS = 40
 local MORPH_MIN_INTERVAL_MS = 25
 local RECALL_BATCH_INTERVAL_MS = 15
 local LEARN_REL_PROBE_MS = 300
@@ -330,7 +331,11 @@ function M.new(deps)
     last_meta_seq = 0,
     last_meta_event = nil,
     active_snap_slot = 1,
+    current_pattern = nil,
+    pending_pattern_rollbacks = {},
+    pending_pc_settle_at = nil,
     pending_pc_sync_at = nil,
+    PC_ROLLBACK_SYNC_GAP_MS = PC_ROLLBACK_SYNC_GAP_MS,
     mru_slots = {}, -- up to 12 mapping IDs in stable visual rows
     mru_times = {}, -- mapping_id -> timestamp_ms
     mru_seq = {}, -- mapping_id -> monotonic trigger counter
@@ -1077,6 +1082,8 @@ function Router:panic_reset(opts)
   self.gate_deadlines = {}
   self.enc_accum = {}
   self.recall_queue = nil
+  self.pending_pattern_rollbacks = {}
+  self.pending_pc_settle_at = nil
   local recalled = 0
   if want_ls and self.config.armed and self.snapshots and self.snapshots[0] then
     recalled = self:recall_snapshot(0)
@@ -1442,6 +1449,8 @@ function Router:load_profile_data(data)
   self.momentary_prev = {}
   self.meta_prev = {}
   self.attractor_state = {}
+  self.pending_pattern_rollbacks = {}
+  self.pending_pc_settle_at = nil
   self.last_ctrl_norm = {}
   self.feedback_lit_notes = {}
   self.feedback_activity = {}
@@ -1887,9 +1896,21 @@ function Router:handle_dt2_midi(bytes)
     end
   end
 
-  if event.type == "program" and self.config.sync_on_pc then
-    self.last_sync_slot = event.value
-    self.pending_pc_sync_at = self.now_ms() + PC_SYNC_DEBOUNCE_MS
+  if event.type == "program" then
+    local prev_slot = self.current_pattern
+    local next_slot = event.value
+    self.current_pattern = next_slot
+    if prev_slot == nil or prev_slot ~= next_slot then
+      mode_engine.on_pattern_change(self, prev_slot, next_slot)
+    end
+    local now = self.now_ms()
+    self.pending_pc_settle_at = now + PC_SYNC_DEBOUNCE_MS
+    if self.config.sync_on_pc then
+      self.last_sync_slot = next_slot
+      self.pending_pc_sync_at = now + PC_SYNC_DEBOUNCE_MS
+    else
+      self.pending_pc_sync_at = nil
+    end
     return
   end
 
@@ -2216,6 +2237,7 @@ function Router:collect_sync_targets() return dt2_sync.collect_sync_targets(self
 function Router:dispatch_pending_sync(now) dt2_sync.dispatch_pending_sync(self, now) end
 function Router:retry_pending_sync(now) return dt2_sync.retry_pending_sync(self, now) end
 function Router:tick_attractors() return mode_engine.tick_attractors(self) end
+function Router:flush_pending_pattern_rollbacks(slot) return mode_engine.flush_pending_pattern_rollbacks(self, slot) end
 function Router:fail_pending_sync(now, msg, flash_ms, ev) dt2_sync.fail_pending_sync(self, now, msg, flash_ms, ev) end
 function Router:check_timeouts() dt2_sync.check_timeouts(self) end
 
