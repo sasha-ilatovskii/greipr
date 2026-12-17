@@ -367,8 +367,7 @@
       enabled: true,
       snap_include: true,
       source: {
-        port: null,
-        port_name: null,
+        port: 2,
         type: "cc",
         enc_fmt: null,
         channel: 1,
@@ -438,6 +437,20 @@
 
   function saveDraft() {
     if (!draft) return;
+    const src = draft.source;
+    const gateType = canonicalGateType(src.gate_type ?? "none");
+    if (src.type !== "none" && src.type !== "note" && src.port === 1 &&
+      (src.type !== "cc" || !catalog?.p01_source_ccs.includes(src.number))) {
+      greipr.showToast("Select an allowed P01 CC", "warn");
+      return;
+    }
+    if (src.type !== "none" && (src.gate_port ?? src.port) === 1 &&
+      gateType !== "none" && gateType !== "timeout" && gateType !== "note" &&
+      (!p01GateTypeOptions.some((o) => o.value === gateType) ||
+        !catalog?.p01_source_ccs.includes(src.gate_number ?? -1))) {
+      greipr.showToast("Select an allowed P01 Gate CC", "warn");
+      return;
+    }
     const validTargets = draft.targets.filter(
       (t) => t.track !== "" && t.parameter_id !== "",
     );
@@ -524,7 +537,6 @@
       touchDraft((d) => {
         d.source = {
           port: null,
-          port_name: null,
           type: "none",
           enc_fmt: null,
           channel: 1,
@@ -549,8 +561,7 @@
           ) as MappingSource;
         } else {
           d.source = {
-            port: null,
-            port_name: null,
+            port: 2,
             type: "cc",
             enc_fmt: null,
             channel: 1,
@@ -585,12 +596,35 @@
         d.source.type = val as SourceType;
         d.source.enc_fmt = null;
       }
+      if (d.source.port === 1 && d.source.type === "cc" &&
+        catalog && !catalog.p01_source_ccs.includes(d.source.number)) {
+        d.source.number = catalog.p01_default_cc;
+      }
       // Reconcile target modes to valid subset
       for (const t of d.targets) {
         if (t.track === "sys") continue;
         const allowed = validModesFor(d.source, t);
         if (!allowed.includes(t.mode)) {
           t.mode = allowed[0];
+        }
+      }
+    });
+  }
+
+  function setSourcePort(port: number) {
+    touchDraft((d) => {
+      const src = d.source;
+      src.port = port;
+      if (port !== 1 || !catalog || src.type === "none") return;
+      if (src.type !== "cc" && src.type !== "note") {
+        src.type = "cc";
+        src.enc_fmt = null;
+      }
+      if (src.type === "cc" && !catalog.p01_source_ccs.includes(src.number)) src.number = catalog.p01_default_cc;
+      if (src.gate_port == null && src.gate_type && src.gate_type !== "none" && src.gate_type !== "timeout" && src.gate_type !== "note") {
+        if (!p01GateTypeOptions.some((o) => o.value === src.gate_type)) src.gate_type = "cc";
+        if (!catalog.p01_source_ccs.includes(src.gate_number ?? -1)) {
+          src.gate_number = src.number === catalog.p01_default_cc ? catalog.p01_source_ccs[0] : catalog.p01_default_cc;
         }
       }
     });
@@ -664,7 +698,6 @@
       snap_include: true,
       source: {
         port: null,
-        port_name: null,
         type: "none",
         enc_fmt: null,
         channel: 1,
@@ -737,7 +770,6 @@
       if (which === "src") {
         touchDraft((d) => {
           d.source.port = cap.port ?? d.source.port;
-          d.source.port_name = cap.port_name ?? d.source.port_name;
           d.source.type = cap.type ?? "cc";
           d.source.enc_fmt = (cap.enc_fmt as EncFmt) ?? null;
           d.source.channel = cap.channel ?? 1;
@@ -776,9 +808,8 @@
                 : cap.type === "cc" && cap.enc_fmt === "sign-magnitude"
                   ? "smg"
                   : ((cap.type ?? "cc") as GateType);
-          d.source.gate_type = gtype;
+          d.source.gate_type = canonicalGateType(gtype);
           d.source.gate_port = cap.port ?? null;
-          d.source.gate_port_name = cap.port_name ?? null;
           d.source.gate_channel = cap.channel ?? 1;
           d.source.gate_number = cap.number ?? 0;
           openPanel = "gate";
@@ -1065,9 +1096,9 @@
     const num = pad2(src.gate_number ?? 0);
     if (gt === "note") return `+NT${num}`;
     if (gt === "cc") return `+CC${num}`;
-    if (gt === "2cm") return `+2CM${num}`;
-    if (gt === "bof") return `+BOF${num}`;
-    if (gt === "smg") return `+SMG${num}`;
+    if (gt === "2cm" || gt === "cc:2cm") return `+2CM${num}`;
+    if (gt === "bof" || gt === "cc:bof") return `+BOF${num}`;
+    if (gt === "smg" || gt === "cc:smg") return `+SMG${num}`;
     if (gt === "poly-pressure") return `+PAT${num}`;
     return `+${String(gt).toUpperCase()}`;
   }
@@ -1090,7 +1121,7 @@
   }
 
   function formatGateSummary(src: MappingSource): string {
-    const gt = src.gate_type ?? "none";
+    const gt = canonicalGateType(src.gate_type ?? "none");
     if (gt === "none") return "NONE";
     const code =
       GATE_TYPE_OPTIONS.find((o) => o.value === gt)?.code ?? gt.toUpperCase();
@@ -1106,10 +1137,20 @@
     return `${ch}:${code}:${num}`;
   }
 
+  function canonicalGateType(gt: GateType): GateType {
+    if (gt === "2cm" || gt === "bof" || gt === "smg") return `cc:${gt}`;
+    return gt;
+  }
+
   function setGateType(val: string) {
     const gt = val as GateType;
     touchDraft((d) => {
       d.source.gate_type = gt;
+      if ((d.source.gate_port ?? d.source.port) === 1 && gt !== "none" && gt !== "timeout" && gt !== "note"
+        && catalog && !catalog.p01_source_ccs.includes(d.source.gate_number ?? -1)) {
+        d.source.gate_number = d.source.port === 1 && d.source.number === catalog.p01_default_cc
+          ? catalog.p01_source_ccs[0] : catalog.p01_default_cc;
+      }
       if (
         gt === "timeout" &&
         !(d.source.gate_timeout_ms && d.source.gate_timeout_ms > 0)
@@ -1602,9 +1643,9 @@
     { value: "timeout", code: "TMO", label: "Activity Timeout" },
     { value: "cc", code: "CCAB", label: "CC (Absolute)" },
     { value: "note", code: "NOTE", label: "Note" },
-    { value: "2cm", code: "2CMR", label: "2CM Relative (1 / 127)" },
-    { value: "bof", code: "BOFR", label: "BOF Relative (65 / 63)" },
-    { value: "smg", code: "SMGR", label: "SMG Relative (1 / 65)" },
+    { value: "cc:2cm", code: "2CMR", label: "2CM Relative (1 / 127)" },
+    { value: "cc:bof", code: "BOFR", label: "BOF Relative (65 / 63)" },
+    { value: "cc:smg", code: "SMGR", label: "SMG Relative (1 / 65)" },
     { value: "pitchbend", code: "BEND", label: "Pitch Bend" },
     {
       value: "channel-pressure",
@@ -1617,6 +1658,12 @@
       label: "Polyphonic Aftertouch (PAT)",
     },
   ];
+
+  const p01GateTypeOptions = GATE_TYPE_OPTIONS
+    .filter((o) => ["none", "timeout", "cc", "cc:2cm", "cc:bof", "cc:smg", "note"].includes(o.value));
+  const p01CcOptions = $derived((catalog?.p01_source_ccs ?? []).map((cc) => ({
+    value: String(cc), code: pad2(cc), label: `CC ${cc}`,
+  })));
 
   const DEST_TRACK_OPTIONS: SelectOption[] = [
     { value: "", code: "----", label: "Unassigned (Select or LEARN DST)" },
@@ -1690,26 +1737,13 @@
   ];
 
   const sourcePortOptions = $derived.by<SelectOption[]>(() => {
-    const opts: SelectOption[] = [
-      { value: "0", code: "ANY", label: "Any Controller" },
-    ];
-    for (const p of greipr.ports) {
-      if (p.slot !== null && !p.isDt2) {
-        opts.push({
-          value: String(p.slot),
-          code: `P${pad2(p.slot)}`,
-          label: p.name,
-        });
-      }
-    }
-    if (
-      draft?.source.port &&
-      !greipr.ports.some((x) => x.slot === draft?.source.port)
-    ) {
+    const opts: SelectOption[] = [];
+    for (let slot = 1; slot <= 16; slot += 1) {
+      const current = greipr.ports.find((p) => p.slot === slot);
       opts.push({
-        value: String(draft.source.port),
-        code: `P${pad2(draft.source.port)}`,
-        label: `${draft.source.port_name || "Offline"} (Offline)`,
+        value: String(slot),
+        code: `P${pad2(slot)}`,
+        label: current?.name ?? "Empty port",
       });
     }
     return opts;
@@ -2658,24 +2692,15 @@
                         <div class="source-quad">
                           <OptionStepper
                             label="PORT"
-                            value={String(draft.source.port ?? 0)}
+                            value={String(draft.source.port ?? 2)}
                             options={sourcePortOptions}
-                            onchange={(val) => {
-                              const p = Number(val);
-                              const pObj = greipr.ports.find(
-                                (x) => x.slot === p,
-                              );
-                              touchDraft((d) => {
-                                d.source.port = p === 0 ? null : p;
-                                d.source.port_name = pObj?.name ?? null;
-                              });
-                            }}
+                            onchange={(val) => setSourcePort(Number(val))}
                           />
 
                           <OptionStepper
                             label="TYPE"
                             value={getUiSourceType(draft.source)}
-                            options={SOURCE_TYPE_OPTIONS}
+                            options={draft.source.port === 1 ? SOURCE_TYPE_OPTIONS.slice(0, 5) : SOURCE_TYPE_OPTIONS}
                             onchange={(val) => setUiSourceType(val)}
                           />
 
@@ -2689,6 +2714,14 @@
                               touchDraft((d) => (d.source.channel = v))}
                           />
 
+                          {#if draft.source.port === 1 && draft.source.type === "cc"}
+                            <OptionStepper
+                              label="CC #"
+                              value={String(draft.source.number)}
+                              options={p01CcOptions}
+                              onchange={(val) => touchDraft((d) => (d.source.number = Number(val)))}
+                            />
+                          {:else}
                           <NumberStepper
                             label={draft.source.type === "note"
                               ? "NOTE #"
@@ -2704,6 +2737,7 @@
                             onchange={(v) =>
                               touchDraft((d) => (d.source.number = v))}
                           />
+                          {/if}
 
                           <button
                             type="button"
@@ -2771,9 +2805,10 @@
                     </button>
 
                     {#if gateOpen}
-                      {@const gt = draft.source.gate_type ?? "none"}
+                      {@const gt = canonicalGateType(draft.source.gate_type ?? "none")}
                       {@const gateIsNone = gt === "none"}
                       {@const gateIsMidi = !gateIsNone && gt !== "timeout"}
+                      {@const p01Gate = (draft.source.gate_port ?? draft.source.port) === 1}
                       {@const gateNeedsNum =
                         gateIsMidi &&
                         gt !== "pitchbend" &&
@@ -2786,7 +2821,7 @@
                           <OptionStepper
                             label="TYPE"
                             value={gt}
-                            options={GATE_TYPE_OPTIONS}
+                            options={p01Gate ? p01GateTypeOptions : GATE_TYPE_OPTIONS}
                             onchange={(val) => setGateType(val)}
                           />
 
@@ -2816,6 +2851,15 @@
                               touchDraft((d) => (d.source.gate_channel = v))}
                           />
 
+                          {#if p01Gate && gt !== "note"}
+                            <OptionStepper
+                              label="CC #"
+                              value={String(draft.source.gate_number ?? catalog?.p01_default_cc ?? "")}
+                              options={p01CcOptions}
+                              disabled={!gateIsMidi}
+                              onchange={(val) => touchDraft((d) => (d.source.gate_number = Number(val)))}
+                            />
+                          {:else}
                           <NumberStepper
                             label={gt === "note" ? "NOTE #" : "CC #"}
                             value={draft.source.gate_number ?? 0}
@@ -2826,6 +2870,7 @@
                             onchange={(v) =>
                               touchDraft((d) => (d.source.gate_number = v))}
                           />
+                          {/if}
 
                           <button
                             type="button"

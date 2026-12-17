@@ -28,6 +28,7 @@ M.TRK_LABELS[18] = "Current"
 M.TRK_LABELS[19] = "System"
 
 M.CTRL_SRC_TYPES = { "cc", "cc:2cm", "cc:bof", "cc:smg", "note", "nrpn", "pitchbend", "channel-pressure", "poly-pressure" }
+M.P01_SRC_TYPES = { "cc", "cc:2cm", "cc:bof", "cc:smg", "note" }
 M.ENC_FMT_BY_KEY = {
   cc = nil,
   ["cc:2cm"] = "twos-complement",
@@ -123,7 +124,7 @@ M.CTRL_SEC_SHORT = {
   Source = "SRC",
   Filter = "FLT",
   Amp = "AMP",
-  FX = "FX",
+  FX = "TFX",
   ["LFO 1"] = "LF1",
   ["LFO 2"] = "LF2",
   ["LFO 3"] = "LF3",
@@ -134,7 +135,109 @@ M.CTRL_SEC_SHORT = {
   Chorus = "CHR",
   Mixer = "MIX",
   System = "SYS",
+  sys = "SYS",
 }
+
+-- Unified 3-character Elektron-style parameter codes (aligned 1:1 with Web PWA paramCodes.ts)
+M.PARAM_CODE = {
+  -- Source (SRC)
+  ["source.tune"] = "TUN",
+  ["source.playMode"] = "PLY",
+  ["source.sample.slot"] = "SLT",
+  ["source.sample.bank"] = "BNK",
+  ["source.dataE"] = "DTE",
+  ["source.dataF"] = "DTF",
+  ["source.dataG"] = "DTG",
+  ["source.sample.level"] = "LVL",
+  -- Filter (FLT)
+  ["filter.frequency"] = "FRQ",
+  ["filter.dataF"] = "RES",
+  ["filter.dataG"] = "TYP",
+  ["filter.envelope.depth"] = "DEP",
+  ["filter.envelope.attack"] = "ATK",
+  ["filter.envelope.decay"] = "DEC",
+  ["filter.envelope.sustain"] = "SUS",
+  ["filter.envelope.release"] = "REL",
+  ["filter.envelope.delay"] = "DLY",
+  ["filter.keyTracking"] = "KTR",
+  ["filter.base"] = "BAS",
+  ["filter.width"] = "WID",
+  ["filter.envelope.reset"] = "RST",
+  -- Amp (AMP)
+  ["amp.volume"] = "VOL",
+  ["amp.pan"] = "PAN",
+  ["amp.mode"] = "MOD",
+  ["amp.envelope.attack"] = "ATK",
+  ["amp.envelope.hold"] = "HLD",
+  ["amp.envelope.decay"] = "DEC",
+  ["amp.envelope.sustain"] = "SUS",
+  ["amp.envelope.release"] = "REL",
+  ["amp.envelope.reset"] = "RST",
+  ["amp.delaySend"] = "DLY",
+  ["amp.reverbSend"] = "REV",
+  ["amp.chorusSend"] = "CHR",
+  ["amp.portamento.enabled"] = "PRT",
+  ["amp.portamento.time"] = "PTM",
+  -- Track FX (TFX)
+  ["fx.bitReduction"] = "BIT",
+  ["fx.sampleRateReduction"] = "SRR",
+  ["fx.srrRouting"] = "RTE",
+  ["fx.overdrive"] = "OVD",
+  -- LFO 1..3
+  ["lfo1.speed"] = "SPD", ["lfo1.multiplier"] = "MUL", ["lfo1.fade"] = "FAD", ["lfo1.destination"] = "DST",
+  ["lfo1.waveform"] = "WAV", ["lfo1.startPhase"] = "PHS", ["lfo1.trigMode"] = "TRG", ["lfo1.depth"] = "DEP",
+  ["lfo2.speed"] = "SPD", ["lfo2.multiplier"] = "MUL", ["lfo2.fade"] = "FAD", ["lfo2.destination"] = "DST",
+  ["lfo2.waveform"] = "WAV", ["lfo2.startPhase"] = "PHS", ["lfo2.trigMode"] = "TRG", ["lfo2.depth"] = "DEP",
+  ["lfo3.speed"] = "SPD", ["lfo3.multiplier"] = "MUL", ["lfo3.fade"] = "FAD", ["lfo3.destination"] = "DST",
+  ["lfo3.waveform"] = "WAV", ["lfo3.startPhase"] = "PHS", ["lfo3.trigMode"] = "TRG", ["lfo3.depth"] = "DEP",
+  -- Trig (TRG)
+  ["trigger.note"] = "NOT",
+  ["trigger.velocity"] = "VEL",
+  ["trigger.length"] = "LEN",
+  ["trigger.filter.restart"] = "FTR",
+  ["trigger.lfo.restart"] = "LTR",
+  -- Track (TRK)
+  ["track.level"] = "LVL",
+  ["track.mute"] = "GMT",
+  ["track.patternMute"] = "PMT",
+  -- Delay (DLY)
+  ["delay.time"] = "TIM", ["delay.pingpong"] = "PNG", ["delay.width"] = "WID", ["delay.feedback"] = "FBK",
+  ["delay.hpf"] = "HPF", ["delay.lpf"] = "LPF", ["delay.reverbSend"] = "REV", ["delay.mix"] = "MIX",
+  -- Reverb (REV)
+  ["reverb.predelay"] = "PRE", ["reverb.decay"] = "DEC", ["reverb.shelfFreq"] = "SHF",
+  ["reverb.shelfGain"] = "SHG", ["reverb.hpf"] = "HPF", ["reverb.lpf"] = "LPF", ["reverb.mix"] = "MIX",
+  -- Chorus (CHR)
+  ["chorus.depth"] = "DEP", ["chorus.speed"] = "SPD", ["chorus.hpf"] = "HPF",
+  ["chorus.width"] = "WID", ["chorus.delaySend"] = "DLY", ["chorus.reverbSend"] = "REV", ["chorus.mix"] = "MIX",
+  -- Mixer (MIX)
+  ["comp.threshold"] = "THR", ["comp.attack"] = "ATK", ["comp.release"] = "REL", ["comp.makeup"] = "MUP",
+  ["comp.ratio"] = "RAT", ["comp.scSource"] = "SCS", ["comp.scFilter"] = "SCF", ["comp.mix"] = "CMX",
+  ["comp.patternVol"] = "PVL", ["ext.dualMono"] = "DMO", ["ext.inL_level"] = "ILL", ["ext.inL_pan"] = "ILP",
+  ["ext.inR_level"] = "IRL", ["ext.inR_pan"] = "IRP", ["master.overdrive"] = "OVD",
+  -- System Meta Actions & States (SYS)
+  ["meta.snap_load"] = "LOD", ["meta.snap_save"] = "SAV", ["meta.snap_slot"] = "SLT",
+  ["meta.arm"] = "ARM", ["meta.sync"] = "SNC", ["meta.push_fdbk"] = "PSH",
+  ["meta.panic"] = "PNC", ["meta.morph"] = "MRP",
+  ["sys.armed"] = "ARM", ["sys.syncing"] = "SNC", ["sys.dt2_online"] = "DT2",
+  ["sys.snap_slot"] = "SLT", ["sys.morph"] = "MRP", ["sys.lstsnc"] = "LSC",
+  ["sys.snap1"] = "SN1", ["sys.snap2"] = "SN2", ["sys.snap3"] = "SN3", ["sys.snap4"] = "SN4",
+}
+
+function M.section_code(sec_name)
+  if not sec_name or sec_name == "" then return "---" end
+  return M.CTRL_SEC_SHORT[sec_name] or string.upper(string.sub(tostring(sec_name), 1, 3))
+end
+
+function M.param_code(param, fallback_id)
+  local pid = (type(param) == "table" and param.id) or (type(param) == "string" and param) or fallback_id
+  if pid and M.PARAM_CODE[pid] then
+    return M.PARAM_CODE[pid]
+  end
+  local src = (type(param) == "table" and (param.label or param.short)) or pid or "---"
+  local cleaned = string.upper(tostring(src):gsub("^%s*[Ee]nv%s+", "E"):gsub("[^%w]", ""))
+  if #cleaned == 0 then return "---" end
+  return string.sub(cleaned, 1, 3)
+end
 
 function M.step_clamped(list, cur, d, eq_fn)
   local idx = 1
@@ -148,42 +251,15 @@ function M.step_clamped(list, cur, d, eq_fn)
   return list[next_idx], next_idx
 end
 
--- Dynamically builds non-DT2 controller port options across norns vports 1..16.
-function M.get_port_opts(r, allow_any, cur_port)
+-- Sources may use Digitakt II on P01. Feedback destinations start at P02.
+function M.get_port_opts(include_dt2)
   local opts = {}
-  local seen = {}
-  if allow_any then
-    opts[#opts + 1] = false
-  end
-  local dt2_p = r and r.config and r.config.dt2_port or 1
-  if r and r.port_name then
-    for p = 1, 16 do
-      if p ~= dt2_p then
-        local name = r.port_name(p)
-        if name and name ~= "" and name ~= "none" and name ~= ("Port " .. tostring(p)) then
-          opts[#opts + 1] = p
-          seen[p] = true
-        end
-      end
-    end
-  end
-  if #opts == (allow_any and 1 or 0) then
-    for p = 2, 4 do
-      if p ~= dt2_p and not seen[p] then
-        opts[#opts + 1] = p
-        seen[p] = true
-      end
-    end
-  end
-  if type(cur_port) == "number" and cur_port >= 1 and not seen[cur_port] then
-    opts[#opts + 1] = cur_port
-  end
+  for p = include_dt2 and 1 or 2, 16 do opts[#opts + 1] = p end
   return opts
 end
 
-function M.first_ctrl_port(r)
-  local opts = M.get_port_opts(r, false)
-  return opts[1] or 2
+function M.first_ctrl_port()
+  return 2
 end
 
 function M.build_port_labels(r, opts)

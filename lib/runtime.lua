@@ -54,26 +54,13 @@ function M.get_or_create()
 
   local function send_midi(port_id, bytes)
     if type(_G.midi) ~= "table" then return end
-    if port_id > 100 and _G.midi.devices and _G.midi.devices[port_id - 100] then
-      _G.midi.devices[port_id - 100]:send(bytes)
-    elseif _G.midi.vports and _G.midi.vports[port_id] then
+    if port_id >= 1 and port_id <= 16 and _G.midi.vports and _G.midi.vports[port_id] then
       _G.midi.vports[port_id]:send(bytes)
     end
   end
 
-  local function is_dt_name(name)
-    return type(name) == "string" and string.find(string.lower(name), "digitakt", 1, true) ~= nil
-  end
-
   local function port_name(port_id)
     if type(_G.midi) ~= "table" then return "none" end
-    if port_id > 100 and _G.midi.devices and _G.midi.devices[port_id - 100] then
-      local dev = _G.midi.devices[port_id - 100]
-      if dev.port ~= nil then
-        return "none"
-      end
-      return dev.name or "dev"
-    end
     if _G.midi.vports and _G.midi.vports[port_id] then
       local vp = _G.midi.vports[port_id]
       if type(_G.midi.devices) == "table" and type(_G.midi.update_devices) == "function" and vp.device == nil then
@@ -82,16 +69,6 @@ function M.get_or_create()
       return vp.name or "none"
     end
     return "none"
-  end
-
-  local function find_dt2_port()
-    if type(_G.midi) ~= "table" or not _G.midi.devices then return nil end
-    for id, dev in pairs(_G.midi.devices) do
-      if dev and is_dt_name(dev.name) and dev.port == nil then
-        return 100 + id
-      end
-    end
-    return nil
   end
 
   local function unassigned_devices()
@@ -136,7 +113,6 @@ function M.get_or_create()
     sysex = sysex,
     send_midi = send_midi,
     port_name = port_name,
-    find_dt2_port = find_dt2_port,
     unassigned_devices = unassigned_devices,
     now_ms = now_ms,
     get_bpm = get_bpm,
@@ -174,8 +150,6 @@ function M.get_or_create()
     local cfg = rt.storage.load_config()
     if cfg then
       rt.router:apply_config(cfg)
-    else
-      rt.router:auto_detect_dt2_port()
     end
 
     local session = rt.storage.load_session()
@@ -206,58 +180,10 @@ function M.get_or_create()
   end
 
   rt.connected_vports = {}
-  rt.device_hooks = {}
-  rt.device_passthrough = {}
-
-  -- Auto-assigns any unassigned physical MIDI device in midi.devices to an empty
-  -- "none" vport slot using norns's Midi.update_devices(), preferring Port 1 for
-  -- Digitakt (reclaiming stale offline slot-1 names, or falling back to 2..16 if
-  -- Port 1 is actively occupied) and assigning controllers to Ports 2..16.
-  function rt.auto_assign_devices()
-    if type(_G.midi) ~= "table" or not _G.midi.devices or not _G.midi.vports then return end
-    if type(_G.midi.update_devices) ~= "function" then return end
-    local changed = false
-    for _, dev in pairs(_G.midi.devices) do
-      if dev and dev.port == nil and dev.name and dev.name ~= "virtual" then
-        local is_dt = is_dt_name(dev.name)
-        local target_p = nil
-        if is_dt then
-          local vp1 = _G.midi.vports[1]
-          if vp1 and (vp1.name == "none" or (vp1.device == nil and not is_dt_name(vp1.name))) then
-            target_p = 1
-          else
-            for p = 2, 16 do
-              if _G.midi.vports[p] and _G.midi.vports[p].name == "none" then
-                target_p = p
-                break
-              end
-            end
-          end
-        else
-          for p = 2, 16 do
-            if _G.midi.vports[p] and _G.midi.vports[p].name == "none" then
-              target_p = p
-              break
-            end
-          end
-        end
-        if target_p then
-          _G.midi.vports[target_p].name = dev.name
-          changed = true
-          print(string.format("greipr: auto-assigned %s -> MIDI %d", dev.name, target_p))
-        end
-      end
-    end
-    if changed then
-      _G.midi.update_devices()
-    end
-  end
-
-  -- Connects and wraps midi.vports[1..16].event while preserving any existing script handler.
-  -- Also wraps midi.devices[id].event for devices with dev.port == nil (per norns core/midi.lua).
+  -- Connects and wraps every norns MIDI vport (P01..P16). Physical device to
+  -- vport assignment remains entirely under SYSTEM > DEVICES > MIDI.
   function rt.attach_vports()
     if type(_G.midi) ~= "table" or not _G.midi.vports then return end
-    rt.auto_assign_devices()
 
     for i = 1, 16 do
       local vp = rt.connected_vports[i]
@@ -289,32 +215,6 @@ function M.get_or_create()
       end
     end
 
-    -- Fallback for physical devices that could not fit into vports 1..16
-    if _G.midi.devices then
-      for id, dev in pairs(_G.midi.devices) do
-        local existing_dev = dev and dev.event or nil
-        if dev and (existing_dev == nil or (existing_dev ~= rt.device_hooks[id] and not rt.greipr_wrappers[existing_dev])) then
-          local prev_dev_fn = existing_dev
-          if prev_dev_fn ~= nil then
-            rt.device_passthrough[id] = prev_dev_fn
-          end
-          local dev_wrapper = function(data)
-            local consumed = false
-            -- Only handle here when unassigned to a vport (assigned devices fire via vports[dev.port].event)
-            if dev.port == nil then
-              consumed = rt.router:on_midi(100 + id, data)
-            end
-            if prev_dev_fn and not consumed then
-              prev_dev_fn(data)
-            end
-          end
-          rt.greipr_wrappers[dev_wrapper] = true
-          rt.device_hooks[id] = dev_wrapper
-          dev.event = dev_wrapper
-        end
-      end
-    end
-
     if rt.router then
       rt.router:ensure_dt2_port()
     end
@@ -322,7 +222,6 @@ function M.get_or_create()
 
   function rt.clear_passthrough_handlers()
     rt.passthrough_handlers = {}
-    rt.device_passthrough = {}
   end
 
   function rt.make_ui()

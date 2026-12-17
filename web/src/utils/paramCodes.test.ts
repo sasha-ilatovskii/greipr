@@ -15,7 +15,6 @@ describe("paramCodes 3-character catalog coverage", () => {
       sendMidiShort: () => {},
       sendMidiBytes: () => {},
       portName: () => "none",
-      findDt2Port: () => null,
       nowMs: () => 0,
       getBpm: () => 120,
       onChange: () => {},

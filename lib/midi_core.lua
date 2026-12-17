@@ -3,6 +3,28 @@
 
 local M = {}
 
+-- Digitakt II OS 1.17, Appendix B: omit device CCs (including LSBs),
+-- Bank Select, Mod/Breath, Data Entry, RPN/NRPN and Channel Mode.
+M.P01_SOURCE_CCS = {
+  7, 8, 10, 11, 15, 18,
+  33, 34, 35, 36, 37,
+  39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+  64, 66, 67, 68, 69, 93,
+}
+M.P01_DEFAULT_CC = 15
+
+local p01_ccs = {}
+for _, cc in ipairs(M.P01_SOURCE_CCS) do p01_ccs[cc] = true end
+
+function M.is_p01_source_cc(number)
+  return p01_ccs[tonumber(number)] == true
+end
+
+function M.is_p01_source_event(event)
+  return event.type == "note" or event.type == "noteoff"
+    or (event.type == "cc" and M.is_p01_source_cc(event.number))
+end
+
 function M.clamp(value, min, max)
   min = min or 0
   max = max or 1
@@ -169,6 +191,23 @@ local GATE_ENC_FMT = {
   ["cc:smg"] = "sign-magnitude",
 }
 
+M.P01_GATE_TYPES = { "none", "timeout", "cc", "cc:2cm", "cc:bof", "cc:smg", "note" }
+
+function M.p01_source_error(source)
+  local st = source.type or "none"
+  if st == "none" then return nil end
+  if tonumber(source.port) == 1 and st ~= "note"
+    and ((st ~= "cc" and st ~= "touch") or not M.is_p01_source_cc(source.number)) then
+    return "P01 source requires a note or an allowed CC"
+  end
+  local gt = source.gate_type or "none"
+  if tonumber(source.gate_port or source.port) == 1 and gt ~= "none" and gt ~= "timeout" and gt ~= "note"
+    and ((gt ~= "cc" and not GATE_ENC_FMT[gt]) or not M.is_p01_source_cc(source.gate_number)) then
+    return "P01 gate requires a note or an allowed CC"
+  end
+  return nil
+end
+
 function M.gate_enc_fmt(gate_type)
   return GATE_ENC_FMT[gate_type]
 end
@@ -289,10 +328,10 @@ function M.matches_source(port_id, event, source)
   if not event or not source or not source.type or source.type == "none" then
     return false
   end
-  if M.matches_touch_gate(port_id, event, source) then
+  if (source.gate_port ~= nil or source.port ~= nil) and M.matches_touch_gate(port_id, event, source) then
     return true
   end
-  if source.port ~= nil and tonumber(source.port) ~= tonumber(port_id) then
+  if source.port == nil or tonumber(source.port) ~= tonumber(port_id) then
     return false
   end
   if not source.channel then return false end

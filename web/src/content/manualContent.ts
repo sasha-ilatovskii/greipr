@@ -140,7 +140,7 @@ export const MANUAL_SECTIONS: ManualSection[] = [
           {
             type: 'bullets',
             items: [
-              { lead: '1. Verify Ports', text: 'Open STNG → MIDI PORTS. Digitakt II is auto-assigned to P01; controllers fill P02..P16.' },
+              { lead: '1. Verify Ports', text: 'Open STNG → MIDI PORTS. Put Digitakt II on P01 and assign controllers to P02..P16. Profiles store only those port numbers.' },
               { lead: '2. Read 0x54', text: 'Open STNG → DT2 CONFIG and tap GET 0x54 + SYNC until status shows VERIFIED OK.' },
               { lead: '3. Learn First Control', text: 'Go to CNTR, tap + NEW, tap LEARN VAL and move a controller knob, tap LEARN DST and twist a DT2 encoder, then tap SAVE.' },
               { lead: '4. Capture & Morph', text: 'Switch to LIVE, hold top S1 (0.85s) to store a snapshot, tweak DT2, then drag bottom S1 down ▼ to morph smoothly.' },

@@ -21,7 +21,6 @@ describe('Manual content & Demo showcase profile', () => {
       sendMidiShort: () => {},
       sendMidiBytes: () => {},
       portName: () => 'Virtual Ctrl',
-      findDt2Port: () => null,
       nowMs: () => 1000,
       getBpm: () => 120,
       onChange: () => {},
@@ -30,6 +29,7 @@ describe('Manual content & Demo showcase profile', () => {
 
     try {
       const demo = buildDemoProfile();
+      expect(engine.validateProfile(demo).ok).toBe(true);
       engine.loadProfile(demo, DEMO_PROFILE_NAME, false);
       const snap = engine.getSnapshot();
 

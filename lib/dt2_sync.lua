@@ -823,9 +823,8 @@ end
 function M.get_diagnostics(r)
   local mcfg = r.dt2_midi_config
   local connected = r:is_dt2_connected()
-  local cur_name = r.port_name(r.config.dt2_port)
-  if r.boot_no_dt2 or (not connected and (cur_name == nil or cur_name == "none" or not mcfg)) then
-    return { ready = false, ok = false, connected = false, issues = { "DT2 NOT CONNECTED" } }
+  if not connected then
+    return { ready = false, ok = false, connected = false, issues = { "DT2 MUST BE P1" } }
   end
   if not mcfg then
     if r.boot_sync_failed then
@@ -1174,9 +1173,7 @@ end
 
 -- Runs a quiet, minimal SysEx sync strictly for `targets` (e.g., on CTRL/FDBK Draft SAVE).
 function M.sync_target_list(r, targets, opts)
-  local dt2_p = r.config.dt2_port or 1
-  local pname = r.port_name and r.port_name(dt2_p) or nil
-  if r.is_dt2_connected and not r:is_dt2_connected() and (not pname or pname == "" or pname == "none") then
+  if r.is_dt2_connected and not r:is_dt2_connected() then
     return false, "no_dt2"
   end
   local info = collect_from_target_list(r, targets)

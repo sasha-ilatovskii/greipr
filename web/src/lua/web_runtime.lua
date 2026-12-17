@@ -329,12 +329,6 @@ function M.create(host)
       end
       return "none"
     end,
-    find_dt2_port = function()
-      if host.find_dt2_port then
-        return host.find_dt2_port()
-      end
-      return nil
-    end,
     unassigned_devices = function()
       return {}
     end,
@@ -531,6 +525,8 @@ function M.create(host)
       sys_states = sys_states,
       glide_rates = as_array(GLIDE_RATES),
       enc_scales = as_array(ENC_SCALES),
+      p01_source_ccs = as_array(midi_core.P01_SOURCE_CCS),
+      p01_default_cc = midi_core.P01_DEFAULT_CC,
     })
   end
 
@@ -1020,7 +1016,6 @@ function M.create(host)
     if type(cfg) == "table" then
       router:apply_config(cfg)
       router:ensure_dt2_port()
-      router:resolve_port_bindings()
     end
   end
 
@@ -1111,13 +1106,11 @@ function M.create(host)
 
   function api.run_startup_check()
     router:ensure_dt2_port()
-    router:resolve_port_bindings()
     router:run_startup_check()
   end
 
   function api.on_ports_changed()
     router:ensure_dt2_port()
-    router:resolve_port_bindings()
     if host.on_change then host.on_change("ports_changed") end
   end
 
@@ -1232,7 +1225,7 @@ function M.create(host)
 
   function api.mirror_mapping_to_fdbk(index0)
     local m = router.mappings and router.mappings[(tonumber(index0) or 0) + 1]
-    if not m or not m.source or m.source.type == "none" then return nil end
+    if not m or not m.source or m.source.type == "none" or tonumber(m.source.port) == router.config.dt2_port then return nil end
     local t1 = m.targets and m.targets[1]
     if not t1 then return nil end
     local src
@@ -1251,7 +1244,6 @@ function M.create(host)
       dests = {
         {
           port = m.source.port,
-          port_name = m.source.port_name,
           type = dst_type,
           channel = m.source.channel or 1,
           number = m.source.number or 0,
@@ -1351,7 +1343,6 @@ function M.create(host)
           local payload = {
             kind = "src",
             port = captured.port,
-            port_name = router.port_name and router.port_name(captured.port) or nil,
             type = captured.type,
             enc_fmt = captured.enc_fmt,
             channel = captured.channel,
@@ -1362,7 +1353,7 @@ function M.create(host)
           }
           host.on_learn_capture(encode_json(payload))
         end
-      end, { detect_relative = (mode == "src") })
+      end, { detect_relative = (mode == "src"), external_only = (mode == "fdbk_dst") })
     elseif mode == "gate" then
       router:start_learn(function(captured)
         learn_mode = nil
@@ -1370,7 +1361,6 @@ function M.create(host)
           local payload = {
             kind = "gate",
             port = captured.port,
-            port_name = router.port_name and router.port_name(captured.port) or nil,
             type = captured.type,
             enc_fmt = captured.enc_fmt,
             channel = captured.channel,

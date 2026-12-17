@@ -583,9 +583,7 @@ function M.route_target(r, mapping, target, idx, event)
   elseif def.id == "meta.sync" then
     if rising_edge then
       r.button_held[pkey] = true
-      local dt2_p = r.config.dt2_port or 1
-      local pname = r.port_name and r.port_name(dt2_p) or nil
-      if r.is_dt2_connected and not r:is_dt2_connected() and (not pname or pname == "" or pname == "none") then
+      if r.is_dt2_connected and not r:is_dt2_connected() then
         r:emit_meta_event(def.id, "DT2 NOT FOUND", false, false)
         return true
       end

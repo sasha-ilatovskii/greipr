@@ -105,9 +105,15 @@ function M.validate(data, deps)
         err(pfx .. "missing source table")
       else
         local stype = src.type or "none"
+        if src.port_name ~= nil then
+          err(pfx .. "source.port_name is not supported; use source.port (1..16)")
+        end
         if not VALID_SRC_TYPES[stype] then
           err(pfx .. "invalid source.type '" .. tostring(stype) .. "'")
         elseif stype ~= "none" then
+          if not is_int_in(src.port, 1, 16) then
+            err(pfx .. "source.port must be 1..16")
+          end
           if src.channel ~= nil and not is_int_in(src.channel, 1, 16) then
             err(pfx .. "source.channel must be 1..16")
           end
@@ -120,7 +126,7 @@ function M.validate(data, deps)
               err(pfx .. "source.number must be 0..127")
             end
           end
-          local sk = string.format("%s:%s:%s:%s", tostring(src.port_name or src.port or "ANY"), stype, tostring(src.channel or 1), tostring(src.number or 0))
+          local sk = string.format("%s:%s:%s:%s", tostring(src.port or "?"), stype, tostring(src.channel or 1), tostring(src.number or 0))
           if seen_sources[sk] then
             warn(pfx .. "duplicate source (" .. sk .. ") also used by M" .. seen_sources[sk])
           else
@@ -143,9 +149,17 @@ function M.validate(data, deps)
         if src.gate_channel ~= nil and not is_int_in(src.gate_channel, 1, 16) then
           err(pfx .. "source.gate_channel must be 1..16")
         end
+        if src.gate_port_name ~= nil then
+          err(pfx .. "source.gate_port_name is not supported; use source.gate_port (1..16)")
+        end
+        if src.gate_port ~= nil and not is_int_in(src.gate_port, 1, 16) then
+          err(pfx .. "source.gate_port must be 1..16")
+        end
         if src.gate_number ~= nil and not is_int_in(src.gate_number, 0, 127) then
           err(pfx .. "source.gate_number must be 0..127")
         end
+        local p01_error = mc and mc.p01_source_error(src)
+        if p01_error then err(pfx .. p01_error) end
       end
 
       if type(m.targets) ~= "table" or #m.targets == 0 then
@@ -255,6 +269,12 @@ function M.validate(data, deps)
             err(dpfx .. "dest must be a table")
           else
             local dtype = d.type or "cc"
+            if d.port_name ~= nil then
+              err(dpfx .. "dest.port_name is not supported; use dest.port (2..16)")
+            end
+            if not is_int_in(d.port, 2, 16) then
+              err(dpfx .. "dest.port must be 2..16")
+            end
             if not VALID_FB_TYPES[dtype] then
               err(dpfx .. "invalid dest.type '" .. tostring(dtype) .. "'")
             end

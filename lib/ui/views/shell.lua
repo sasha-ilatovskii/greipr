@@ -1,1195 +1,1513 @@
--- Pure declarative 3/8 Sidebar + 5/8 Main OLED shell renderer.
--- Consumes pure headless snapshot from `lib/ui/model.lua` and emits `renderer.lua` nodes.
--- Screen geometry: 128x64, tom-thumb (face 25, size 6).
---   Left Sidebar : x = 0..47  (w = 48 = 3/8) -> white top tab strip + grey live control hints
---   Right Main   : x = 48..127 (w = 80 = 5/8) -> dark top header/action + black section body
+-- Declarative OLED UI view for greipr (Portrait v3: 64x128 px, zero sidebar).
+-- Pure function `M.view(snap) -> list of render nodes` consumed by `lib/ui/renderer.lua`.
 
 local M = {}
 
-M.SIDEBAR_W = 48
-M.MAIN_X = 48
-M.MAIN_W = 80
+local W = 64
+local H = 128
+local FONT_FACE = 25 -- bmp/tom-thumb (3x5 bitmap pixel font)
+local FONT_SIZE = 6
+local LIST_INSET = 5 -- vertical space for scroll arrows inside list dividers
 
-local function truncate(str, max_len)
-  str = tostring(str or "")
-  if #str <= max_len then return str end
-  if max_len <= 1 then return string.sub(str, 1, max_len) end
-  return string.sub(str, 1, max_len - 1) .. "."
+local function trunc(str, max_chars)
+  -- Strip non-ASCII bytes so Cairo never receives truncated multibyte UTF-8 (which poisons cairo_t!)
+  str = tostring(str or ""):gsub("[^\32-\126]", "")
+  if #str <= max_chars then return str end
+  return string.sub(str, 1, max_chars)
 end
 
-local function clamp_int(v, lo, hi)
-  if v < lo then return lo end
-  if v > hi then return hi end
-  return v
+local function push(nodes, node)
+  nodes[#nodes + 1] = node
 end
 
-local function render_sidebar_header(nodes, sections, page_accum, page_threshold)
-  -- Solid white top-left bar (level 15) matching 3/8 sidebar header
-  nodes[#nodes + 1] = { type = "rect", x = 0, y = 0, w = M.SIDEBAR_W, h = 7, level = 15 }
+local function txt(nodes, x, y, str, level, align, size)
+  push(nodes, {
+    type = "text",
+    x = x,
+    y = y,
+    text = tostring(str or ""),
+    level = level or 15,
+    face = FONT_FACE,
+    size = size or FONT_SIZE,
+    align = align,
+  })
+end
 
-  -- Measure total width so P C F S LIVE fits tightly centered inside 48px
-  local total_w = 0
-  for i, sec in ipairs(sections) do
-    if sec.active then
-      if i > 1 then total_w = total_w + 1 end
-      total_w = total_w + (#sec.id * 4)
-      if i < #sections then total_w = total_w + 1 end
-    else
-      total_w = total_w + 5
+local function rect(nodes, x, y, w, h, level, fill)
+  push(nodes, {
+    type = "rect",
+    x = x,
+    y = y,
+    w = w,
+    h = h,
+    level = level or 15,
+    fill = fill ~= false,
+  })
+end
+
+local function frame(nodes, x, y, w, h, level)
+  push(nodes, {
+    type = "frame",
+    x = x,
+    y = y,
+    w = w,
+    h = h,
+    level = level or 15,
+  })
+end
+
+local function hline(nodes, y, level)
+  rect(nodes, 0, y, W, 1, level or 2)
+end
+
+local function render_list_arrows(nodes, top, height, has_above, has_below, level)
+  if has_above then
+    local y = top - 4
+    rect(nodes, 2, y, 2, 1, level)
+    rect(nodes, 1, y + 1, 4, 1, level)
+    rect(nodes, 0, y + 2, 6, 1, level)
+  end
+  if has_below then
+    local y = top + height + 1
+    rect(nodes, 0, y, 6, 1, level)
+    rect(nodes, 1, y + 1, 4, 1, level)
+    rect(nodes, 2, y + 2, 2, 1, level)
+  end
+end
+
+-- Renders a unipolar or center-out bipolar horizontal bar.
+local function render_bar(nodes, x, y, w, h, norm, opts)
+  local bg = (opts and opts.bg) or 2
+  local fg = (opts and opts.fg) or 14
+  local n = math.max(0, math.min(1, tonumber(norm) or 0))
+  rect(nodes, x, y, w, h, bg)
+
+  if opts and opts.center_norm ~= nil then
+    local cn = math.max(0, math.min(1, tonumber(opts.center_norm) or 0.5))
+    local cx = x + math.floor(cn * (w - 1) + 0.5)
+    local vx = x + math.floor(n * (w - 1) + 0.5)
+    local lo = math.min(cx, vx)
+    local hi = math.max(cx, vx)
+    rect(nodes, lo, y, math.max(1, hi - lo + 1), h, fg)
+    rect(nodes, cx, y, 1, h, (opts.center_level or 15))
+  elseif opts == nil or opts.has_value ~= false then
+    local fw = math.floor(n * w + 0.5)
+    if fw > 0 then
+      rect(nodes, x, y, fw, h, fg)
     end
   end
 
-  local active_idx
-  for i, sec in ipairs(sections) do
-    if sec.active then active_idx = i; break end
+  if opts and opts.pickup_norm ~= nil then
+    local pn = math.max(0, math.min(1, tonumber(opts.pickup_norm) or 0))
+    local px = x + math.floor(pn * (w - 1) + 0.5)
+    rect(nodes, px, y - 1, 1, h + 2, 15)
+  end
+end
+
+-- Shared Top Chrome (y = 0..8): active section name + compact section initials + ARMD/SAFE.
+local function render_top_chrome(nodes, snap)
+  local hdr = snap.header or {}
+  local secs = snap.sections or {}
+
+  -- Tom Thumb glyphs are 3px wide with 1px between glyphs.
+  -- Use 4px gaps next to the active label only between section labels.
+  local x = (secs[1] and secs[1].active) and 0 or 1
+  local active_lvl = snap.shift and 15 or 3
+  local inactive_lvl = snap.shift and 9 or 1
+  for i, s in ipairs(secs) do
+    local label = s.active and trunc(string.upper(s.id or s.title or s.short), 4) or s.short
+    label = tostring(label or "")
+    txt(nodes, x, 6, label, s.active and active_lvl or inactive_lvl, "left")
+    local next_section = secs[i + 1]
+    if next_section then
+      local gap = (s.active or next_section.active) and 4 or 1
+      x = x + math.max(0, #label * 4 - 1) + gap
+    end
   end
 
-  local fade_dir = 0
-  local fade_ratio = 0
-  local thresh = (page_threshold and page_threshold > 0) and page_threshold or 6
-  if page_accum and page_accum ~= 0 and active_idx then
-    fade_dir = (page_accum > 0) and 1 or -1
-    fade_ratio = math.min(1, math.abs(page_accum) / thresh)
-  end
-  local target_idx = (fade_dir ~= 0) and (active_idx + fade_dir) or nil
+  -- Both states are four glyphs wide and share the same right-aligned anchor,
+  -- so toggling ARMD/SAFE cannot move the indicator.
+  local armed = hdr.armed == true
+  txt(nodes, 63, 6, armed and "ARMD" or "SAFE",
+    armed and (snap.shift and 9 or 2) or 15, "right")
 
-  local sx = math.max(1, math.floor((M.SIDEBAR_W - total_w) / 2))
-  for i, sec in ipairs(sections) do
-    if sec.active then
-      if i > 1 then sx = sx + 1 end
-      local active_lvl = math.floor(8 * fade_ratio + 0.5) -- fades 0 -> 8 toward pale 10
-      nodes[#nodes + 1] = {
-        type = "text",
-        x = sx,
-        y = 6,
-        face = 25,
-        size = 6,
-        text = sec.id,
-        level = active_lvl, -- black cutout on bright white header
-      }
-      sx = sx + (#sec.id * 4) + 1
-    else
-      local lvl = 10 -- pale grey on bright white header
-      if target_idx and i == target_idx then
-        lvl = math.floor(10 - (8 * fade_ratio) + 0.5) -- fades 10 -> 2 toward black 0
+  -- Divider at y = 8; weighted page-scroll progress draws directly along this line
+  hline(nodes, 8, snap.shift and 4 or 1)
+  local pacc = snap.page_accum or 0
+  local pthr = math.max(1, snap.page_threshold or 6)
+  if pacc ~= 0 then
+    local ratio = math.min(1, math.abs(pacc) / pthr)
+    local pw = math.max(2, math.floor(ratio * W + 0.5))
+    local px = (pacc > 0) and 0 or (W - pw)
+    rect(nodes, px, 8, pw, 1, 15)
+  end
+end
+
+-- Sub-header (y = 10..18): shows transient Toast if active, else left/right labels.
+local function render_subheader(nodes, snap, left_str, right_str, left_lvl, right_lvl)
+  if snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 10, W - 2, 9, 15)
+    txt(nodes, 32, 17, trunc(string.upper(snap.toast), 12), 0, "center")
+    return
+  end
+  if left_str and left_str ~= "" then
+    txt(nodes, 2, 17, trunc(left_str, 12), left_lvl or 11, "left")
+  end
+  if right_str and right_str ~= "" then
+    txt(nodes, 62, 17, trunc(right_str, 6), right_lvl or 6, "right")
+  end
+end
+
+-- Live 33px Footer (y = 94..127) inside CTRL / FDBK Detail screens.
+local function render_detail_footer(nodes, footer, is_draft)
+  hline(nodes, 94, 3)
+  if not footer then return end
+
+  txt(nodes, 2, 103, trunc(string.upper(footer.title or ""), 12), 13, "left")
+
+  if footer.kind == "slider" then
+    frame(nodes, 2, 106, W - 4, 7, 5)
+    render_bar(nodes, 4, 108, W - 8, 3, footer.norm or 0, {
+      bg = 1,
+      fg = 15,
+      center_norm = footer.center_norm,
+      center_level = 8,
+    })
+    txt(nodes, 2, 122, trunc(footer.min_text or "0", 4), 5, "left")
+    txt(nodes, 32, 122, trunc(footer.value_text or "", 7), 15, "center")
+    txt(nodes, 62, 122, trunc(footer.max_text or "127", 4), 5, "right")
+  elseif footer.kind == "options" and footer.items and #footer.items > 0 then
+    local items = footer.items
+    local cur = math.max(1, math.min(#items, footer.cursor or 1))
+    local max_vis = math.min(3, #items)
+    local start_i = math.max(1, math.min(cur - 1, #items - max_vis + 1))
+    local slot_w = math.floor((W - 4) / max_vis)
+    for k = 0, max_vis - 1 do
+      local idx = start_i + k
+      local lbl = trunc(string.upper(tostring(items[idx] or "")), 4)
+      local sx = 2 + k * slot_w
+      if idx == cur then
+        rect(nodes, sx, 108, slot_w - 1, 10, 15)
+        txt(nodes, sx + math.floor((slot_w - 1) / 2), 116, lbl, 0, "center")
+      else
+        frame(nodes, sx, 108, slot_w - 1, 10, 3)
+        txt(nodes, sx + math.floor((slot_w - 1) / 2), 116, lbl, 7, "center")
       end
-      nodes[#nodes + 1] = {
-        type = "text",
-        x = sx,
-        y = 6,
-        face = 25,
-        size = 6,
-        text = sec.short,
-        level = lvl,
-      }
-      sx = sx + 5
+    end
+    -- Subtle scroll indicator dots when more options exist
+    if start_i > 1 then rect(nodes, 1, 112, 1, 2, 10) end
+    if start_i + max_vis - 1 < #items then rect(nodes, 62, 112, 1, 2, 10) end
+    local hint = is_draft and "K1+K3:SAVE" or "E3:SELECT"
+    txt(nodes, 32, 126, hint, is_draft and 12 or 4, "center")
+  elseif footer.kind == "hub" then
+    txt(nodes, 2, 114, trunc(string.upper(footer.sub or ""), 12), 10, "left")
+    local hint = is_draft and "K1+K3:SAVE" or "E2:TILE K3:GO"
+    txt(nodes, 2, 125, hint, is_draft and 12 or 5, "left")
+  else
+    txt(nodes, 2, 114, trunc(string.upper(footer.sub or ""), 12), 7, "left")
+    if is_draft then
+      txt(nodes, 2, 125, "K1+K3:SAVE", 12, "left")
     end
   end
 end
 
-local function render_snapshot_strip(nodes, snaps, armed)
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 50,
-    y = 6,
-    face = 25,
-    size = 6,
-    text = (armed == false) and "SAFE MODE" or "SNAPSHOTS",
-    level = (armed == false) and 15 or 5,
-  }
+-- Renders a compact borderless 2x2 Quad + Center Hub inside [y_top..y_bot].
+-- Zero boxes, zero backgrounds, zero hatching — pure brightness-only hierarchy.
+local function render_quad(nodes, cells, focus_param, hub_opts, layout)
+  local shift = (layout and layout.shift == true)
+  local y_top = (layout and layout.y_top) or 23
+  local y_bot = (layout and layout.y_bot) or 62
+  local compact = (y_bot - y_top) <= 46
+  local cy = math.floor((y_top + y_bot) / 2)
+  local coords
+  if compact then
+    coords = {
+      { align = "left",  tx = 2,  ky = y_top + 5,  vy = y_top + 12 }, -- 1: TL
+      { align = "right", tx = 62, ky = y_top + 5,  vy = y_top + 12 }, -- 2: TR
+      { align = "left",  tx = 2,  ky = y_bot - 10, vy = y_bot - 3 },  -- 3: BL
+      { align = "right", tx = 62, ky = y_bot - 10, vy = y_bot - 3 },  -- 4: BR
+    }
+  else
+    coords = {
+      { align = "left",  tx = 3,  ky = y_top + 10, vy = y_top + 19 },
+      { align = "right", tx = 61, ky = y_top + 10, vy = y_top + 19 },
+      { align = "left",  tx = 3,  ky = y_bot - 14, vy = y_bot - 5 },
+      { align = "right", tx = 61, ky = y_bot - 14, vy = y_bot - 5 },
+    }
+  end
 
-  local sel = snaps and snaps.selected or 1
-  local slots = snaps and snaps.slots or {}
-  local ls = slots[0]
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 99,
-    y = 6,
-    face = 25,
-    size = 6,
-    text = "LS",
-    level = (ls and ls.filled) and 10 or 3,
-  }
-
-  local xs = { 112, 116, 120, 124 }
   for i = 1, 4 do
-    local si = slots[i]
-    local filled = si and si.filled
-    local is_sel = (sel == i)
-    if is_sel then
-      nodes[#nodes + 1] = { type = "rect", x = xs[i] - 1, y = 0, w = 5, h = 7, level = filled and 15 or 11 }
-    end
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = xs[i],
-      y = 6,
-      face = 25,
-      size = 6,
-      text = tostring(i),
-      level = is_sel and 0 or (filled and 10 or 4),
-    }
-  end
-end
-
-local function render_inspector_header(nodes, info, prefix, empty_title)
-  local left_txt
-  local left_lvl = 8
-  if info.learn_side == "src" then
-    left_txt = "LEARN SRC..."
-    left_lvl = 14
-  elseif info.learn_side == "gate" then
-    left_txt = "LEARN GATE..."
-    left_lvl = 14
-  elseif info.learn_side == "dst" then
-    left_txt = (info.dst_count or 1) > 1 and ("LEARN D" .. info.dst_idx .. "...") or "LEARN DST..."
-    left_lvl = 14
-  elseif info.count == 0 then
-    left_txt = empty_title
-  elseif info.is_draft then
-    local base_lbl = info.draft_is_new and "NEW*" or string.format("%s%d*", prefix, info.map_idx)
-    if (info.dst_count or 1) > 1 then
-      left_txt = string.format("%s D%d/%d", base_lbl, info.dst_idx, info.dst_count)
+    local c = cells and cells[i] or { key = "-", val = "-", readonly = true }
+    local g = coords[i]
+    local focused = (focus_param == i)
+    local ro = (c.readonly == true)
+    local key_lvl, val_lvl
+    if shift then
+      key_lvl = ro and 1 or (focused and 4 or 1)
+      val_lvl = ro and 1 or (focused and 6 or 2)
+    elseif ro then
+      key_lvl = focused and 4 or 1
+      val_lvl = focused and 5 or 2
+    elseif focused then
+      key_lvl = 9
+      val_lvl = 15
     else
-      left_txt = base_lbl
+      key_lvl = 3
+      val_lvl = 6
     end
-    left_lvl = 15
-  elseif (info.dst_count or 1) > 1 then
-    left_txt = string.format("%s%d D%d/%d", prefix, info.map_idx, info.dst_idx, info.dst_count)
+    txt(nodes, g.tx, g.ky, trunc(c.key or "-", 4), key_lvl, g.align)
+    txt(nodes, g.tx, g.vy, trunc(c.val or "-", 4), val_lvl, g.align)
+  end
+
+  local hub_focused = (focus_param == 5)
+  local learning = (hub_opts and hub_opts.learning == true)
+
+  if hub_opts and hub_opts.curve_info then
+    local ci = hub_opts.curve_info
+    local cw = compact and 16 or 24
+    local ch = compact and 9 or 18
+    local cx0 = 32 - math.floor(cw / 2)
+    local cy0 = cy - math.floor(ch / 2)
+    push(nodes, {
+      type = "curve_plot",
+      x = cx0,
+      y = cy0,
+      w = cw,
+      h = ch,
+      domain_min = ci.domain_min,
+      domain_max = ci.domain_max,
+      min = ci.min,
+      max = ci.max,
+      curve = ci.curve,
+      range_rel = ci.range_rel,
+      single_val = ci.single_val,
+      live_norm = ci.live_norm,
+      dimmed = ci.dimmed,
+      line_level = shift and 3 or (hub_focused and 15 or 7),
+    })
+    if ci.range_rel then
+      rect(nodes, cx0 + cw + 2, cy0, 2, 2, shift and 3 or 15)
+    elseif not compact and hub_focused then
+      txt(nodes, 32, cy0 + ch + 7, "ABS", shift and 2 or 13, "center")
+    end
+  elseif hub_opts and hub_opts.led_info then
+    local li = hub_opts.led_info
+    local lvl = shift and 2 or (hub_focused and 15 or 6)
+    if compact then
+      txt(nodes, 32, cy - 1, "PSH", lvl, "center")
+      render_bar(nodes, 24, cy, 16, 2, li.out_norm or 0, { bg = 2, fg = lvl })
+    else
+      txt(nodes, 32, cy - 1, "PUSH", lvl, "center")
+      render_bar(nodes, 20, cy + 3, 24, 3, li.out_norm or 0, { bg = 2, fg = lvl })
+    end
   else
-    left_txt = string.format("%s%d", prefix, info.map_idx)
-  end
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = M.MAIN_X + 2,
-    y = 6,
-    face = 25,
-    size = 6,
-    text = truncate(left_txt, 13),
-    level = left_lvl,
-  }
-
-  local right_txt = info.learn_side and "K2:ESC"
-    or (info.is_draft and "EDIT"
-      or (info.count == 0 and "00/00" or string.format("%02d/%02d %s", info.map_idx, info.count, info.enabled and "ON" or "OFF")))
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 126,
-    y = 6,
-    face = 25,
-    size = 6,
-    align = "right",
-    text = right_txt,
-    level = info.learn_side and 7 or (info.is_draft and 12 or ((info.count > 0 and info.enabled) and 8 or 5)),
-  }
-end
-
-local function render_main_header(nodes, header, sec, confirm, guided_editor)
-  -- Dark grey top-right bar matching 5/8 main header (slightly highlighted on confirm)
-  nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X, y = 0, w = M.MAIN_W, h = 7, level = (confirm or guided_editor) and 3 or 2 }
-
-  if confirm then
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + 2,
-      y = 6,
-      face = 25,
-      size = 6,
-      text = truncate(confirm.title or "CONFIRM?", 18),
-      level = 15,
-    }
-    return
-  end
-
-  if guided_editor then
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + 2,
-      y = 6,
-      face = 25,
-      size = 6,
-      text = truncate("GUIDE:" .. (guided_editor.title or "EDIT"), 10),
-      level = 15,
-    }
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = 126,
-      y = 6,
-      face = 25,
-      size = 6,
-      align = "right",
-      text = "K2:X K3:OK",
-      level = 10,
-    }
-    return
-  end
-
-  if sec and (sec.id == "PRFL" or sec.id == "LIVE") and header.prfl_action then
-    local pct = math.max(0, math.min(1, header.prfl_action.progress or 0))
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + 2,
-      y = 6,
-      face = 25,
-      size = 6,
-      text = truncate(header.prfl_action.text or "", 14),
-      level = 15,
-    }
-    local fill_w = math.floor(M.MAIN_W * pct + 0.5)
-    if fill_w > 0 then
-      nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X, y = 6, w = fill_w, h = 1, level = 15 }
-    end
-    return
-  end
-
-  if header.is_toast then
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + 2,
-      y = 6,
-      face = 25,
-      size = 6,
-      text = truncate(header.title or "", 18),
-      level = 15,
-    }
-    return
-  end
-
-  if sec and sec.id == "LIVE" then
-    render_snapshot_strip(nodes, header.snapshots, header.armed)
-    return
-  end
-
-  if sec and sec.id == "PRFL" then
-    local ap = header.active_profile and (header.active_profile .. (header.dirty and "*" or ""))
-      or (header.dirty and "UNSAVED*" or "NO PRFL")
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + 2,
-      y = 6,
-      face = 25,
-      size = 6,
-      text = truncate(ap, 13),
-      level = header.dirty and 13 or 8,
-    }
-    local sort_short = ({ date_desc = "D-", date_asc = "D+", name_asc = "A+", name_desc = "A-" })[header.prfl_sort or "date_desc"] or "D-"
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = 126,
-      y = 6,
-      face = 25,
-      size = 6,
-      align = "right",
-      text = sort_short,
-      level = 7,
-    }
-    return
-  end
-
-  if sec and sec.id == "CTRL" and header.ctrl_info then
-    render_inspector_header(nodes, header.ctrl_info, "M", "MAPPINGS")
-    return
-  end
-
-  if sec and sec.id == "FDBK" and header.fdbk_info then
-    render_inspector_header(nodes, header.fdbk_info, "F", "FEEDBACK")
-    return
-  end
-end
-
-local function render_dotted_divider(nodes)
-  -- Thin 1px dotted vertical divider from top (y=0) to bottom (y=63) on x = 47
-  local x = M.SIDEBAR_W - 1
-  for py = 0, 62, 2 do
-    nodes[#nodes + 1] = {
-      type = "rect",
-      x = x,
-      y = py,
-      w = 1,
-      h = 1,
-      level = (py < 7) and 2 or 4,
-    }
-  end
-end
-
-local function render_sidebar_controls(nodes, controls)
-  local by_key = {}
-  for _, c in ipairs(controls or {}) do
-    by_key[c.key] = c
-  end
-
-  -- 3 shaded badge pills (w=7) on black sidebar, 1px gap between badges, 2px gap between rows
-  local groups = {
-    {
-      tag = "TAP",
-      y = 8,
-      h = 14,
-      bg = 7,
-      tag_y = 20,
-      rows = {
-        { key = "K2", num = "2", y = 14 },
-        { key = "K3", num = "3", y = 21 },
-      },
-    },
-    {
-      tag = "HOLD",
-      y = 22,
-      h = 20,
-      bg = 7,
-      tag_y = 39,
-      rows = {
-        { key = "K1h", num = "1", y = 27 },
-        { key = "K2h", num = "2", y = 34 },
-        { key = "K3h", num = "3", y = 41 },
-      },
-    },
-    {
-      tag = "TURN",
-      y = 43,
-      h = 21,
-      bg = 8,
-      tag_y = 59,
-      rows = {
-        { key = "E1", num = "1", y = 48 },
-        { key = "E2", num = "2", y = 55 },
-        { key = "E3", num = "3", y = 61 },
-      },
-    },
-  }
-
-  for _, g in ipairs(groups) do
-    nodes[#nodes + 1] = { type = "rect", x = 0, y = g.y, w = 7, h = g.h, level = g.bg }
-    nodes[#nodes + 1] = { type = "text_rot90", x = 1, y = g.tag_y, text = g.tag, level = 0 }
-
-    for _, spec in ipairs(g.rows) do
-      local c = by_key[spec.key] or { key = spec.key, label = "-", active = false, hot = false }
-      local y = spec.y
-      if c.hot then
-        nodes[#nodes + 1] = { type = "text", x = 9, y = y, face = 25, size = 6, text = spec.num, level = 15 }
-        nodes[#nodes + 1] = { type = "text", x = 14, y = y, face = 25, size = 6, text = truncate(c.label, 8), level = 15 }
-      elseif c.active then
-        nodes[#nodes + 1] = { type = "text", x = 9, y = y, face = 25, size = 6, text = spec.num, level = 6 }
-        nodes[#nodes + 1] = { type = "text", x = 14, y = y, face = 25, size = 6, text = truncate(c.label, 8), level = 9 }
-      else
-        nodes[#nodes + 1] = { type = "text", x = 9, y = y, face = 25, size = 6, text = spec.num, level = 3 }
-        nodes[#nodes + 1] = { type = "text", x = 14, y = y, face = 25, size = 6, text = "-", level = 2 }
-      end
-      if c.progress and c.progress > 0 then
-        local pw = math.max(1, math.floor(24 * math.min(1, c.progress) + 0.5))
-        nodes[#nodes + 1] = { type = "rect", x = 14, y = y + 1, w = pw, h = 1, level = 12 }
-      end
+    local lbl = (hub_opts and hub_opts.text) or "LRN"
+    if learning then
+      rect(nodes, 18, cy - 5, 28, 9, 15)
+      txt(nodes, 32, cy + 2, trunc(lbl, 5), 0, "center")
+    else
+      local lvl = shift and 2 or (hub_focused and 15 or 5)
+      txt(nodes, 32, cy + 2, trunc(lbl, 5), lvl, "center")
     end
   end
 end
 
-local function render_list_main(nodes, snap)
+--------------------------------------------------------------------------------
+-- Screen 1: PRFL (Profiles)
+--------------------------------------------------------------------------------
+
+local function render_prfl(nodes, snap)
   local main = snap.main or {}
+  local hdr = snap.header or {}
   local items = main.items or {}
-  local win = 6
-  local cur = clamp_int(main.cursor or 1, 1, math.max(1, #items))
-  local start_i = clamp_int(cur - 2, 1, math.max(1, #items - win + 1))
+  local cursor = main.cursor or 1
+  local shift = (snap.shift == true)
+  local list_top, list_bottom = 22, 108 -- divider rows
 
-  for row = 0, win - 1 do
+  -- Active profile header (2 tight lines: exact 1px below divider y=8, 1px gap, 1px above divider y=22;
+  -- Cairo 04B_03 size 8 draws 5px glyphs on [y-5 .. y-1], so baselines 15 & 21 occupy 10..14 & 16..20)
+  local act_lbl_lvl = shift and 10 or 1
+  local act_name_lvl = shift and (hdr.active_profile and 15 or 6) or (hdr.active_profile and 2 or 1)
+  local cur_name = hdr.active_profile and string.upper(hdr.active_profile) or "NONE"
+  local other_cnt = main.other_count or math.max(0, #items - 1)
+  txt(nodes, 0, 15, hdr.dirty and "ACTIVE*" or "ACTIVE", act_lbl_lvl, "left")
+  txt(nodes, W - 1, 15, string.format("%02dTOTAL", other_cnt), 7, "right")
+  txt(nodes, 0, 21, trunc(cur_name, 12), act_name_lvl, "left")
+  hline(nodes, list_top, shift and 8 or 1)
+
+  -- Keep the first visible row at the top even when the list is short.
+  local visible_rows = math.min(11, #items)
+  local glyph_height, row_pitch = 5, 7
+  local list_height = math.max(0, glyph_height + (visible_rows - 1) * row_pitch)
+  local first_row_top = list_top + 1 + LIST_INSET
+  local start_i = math.max(1, math.min(cursor - 5, #items - visible_rows + 1))
+  for row = 0, visible_rows - 1 do
     local idx = start_i + row
-    if idx > #items then break end
     local item = items[idx]
-    local sel = (idx == cur)
-    local y = 15 + row * 8
-    if sel then
-      nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X + 2, y = y - 6, w = M.MAIN_W - 4, h = 7, level = 2 }
+    local baseline = first_row_top + glyph_height + row * row_pitch
+    local sel = (idx == cursor)
+    local lbl_lvl
+    if shift then
+      lbl_lvl = sel and 2 or 1
+    else
+      lbl_lvl = sel and 15 or ((item.kind == "new_profile") and 7 or 5)
     end
-    local lbl_lvl = sel and 15 or (item.active and 12 or 6)
-    local val_str = item.value and tostring(item.value) or ""
-    local max_lbl = val_str ~= "" and 12 or 18
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + 4,
-      y = y,
-      face = 25,
-      size = 6,
-      text = truncate(item.label, max_lbl),
-      level = lbl_lvl,
-    }
-    if val_str ~= "" then
-      nodes[#nodes + 1] = {
-        type = "text",
-        x = 123,
-        y = y,
-        face = 25,
-        size = 6,
-        align = "right",
-        text = truncate(val_str, 7),
-        level = sel and 15 or 10,
-      }
-    end
+    local lbl = (item.kind == "new_profile") and "+PROFILE" or trunc(string.upper(item.label or ""), 12)
+    txt(nodes, 0, baseline, lbl, lbl_lvl, "left")
   end
+  render_list_arrows(nodes, first_row_top, list_height,
+    start_i > 1, start_i + visible_rows - 1 < #items, shift and 2 or 8)
 
-  if #items > win then
-    local track_h = 46
-    local thumb_h = math.max(5, math.floor(track_h * (win / #items) + 0.5))
-    local travel = math.max(0, track_h - thumb_h)
-    local thumb_y = 9 + math.floor(travel * ((start_i - 1) / math.max(1, #items - win)) + 0.5)
-    nodes[#nodes + 1] = { type = "rect", x = 126, y = 9, w = 1, h = track_h, level = 1 }
-    nodes[#nodes + 1] = { type = "rect", x = 126, y = thumb_y, w = 1, h = thumb_h, level = 8 }
-  end
-end
-
-local function render_live_lstsnc(nodes, snap)
-  local main = snap.main or {}
-  local items = main.items or {}
-
-  if #items == 0 then
-    local no_maps = (main.map_count or 1) == 0
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + math.floor(M.MAIN_W / 2),
-      y = 33,
-      face = 25,
-      size = 6,
-      align = "center",
-      text = no_maps and "NO MAPPINGS" or "NO RECENT",
-      level = 6,
-    }
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = M.MAIN_X + math.floor(M.MAIN_W / 2),
-      y = 42,
-      face = 25,
-      size = 6,
-      align = "center",
-      text = no_maps and "K1+E1 -> CTRL" or "MOVE CTRL",
-      level = 4,
-    }
-    return
-  end
-
-  local tier_bg = { 4, 3, 2, 1, 1 }
-  local tier_txt = { 13, 9, 7, 6, 4 }
-  local tier_bar = { 14, 10, 8, 7, 4 }
-  local tier_ctrl = { 10, 7, 5, 4, 2 }
-  local bar_x = M.MAIN_X + 3
-  local bar_w = M.MAIN_W - 6
-  local enter_ratio = math.max(0, math.min(1, main.enter_ratio or 0))
-  local top_dests = items[1] and math.max(1, #(items[1].dests or {})) or 1
-  local top_h = 8 + top_dests
-  local cur_y = 10 - math.floor(enter_ratio * (top_h + 2) + 0.5)
-  local max_cards = (enter_ratio > 0) and 5 or 4
-  local max_y = 63
-
-  for i = 1, math.min(max_cards, #items) do
-    local item = items[i]
-    local dests = item.dests or {}
-    local is_macro = (item.is_macro == true) or (#dests > 1)
-    local n_dests = math.max(1, #dests)
-    local card_h = 8 + n_dests
-    if cur_y > max_y then
-      break
-    end
-    if i > 1 and enter_ratio == 0 and (cur_y + card_h) > max_y then
-      break
-    end
-    local y = cur_y
-    if is_macro and enter_ratio == 0 and (y + card_h) > max_y then
-      card_h = max_y - y
-    end
-
-    local hot = ((item.is_latest == true) or (item.is_latest == nil and i == 1)) and ((item.age_ms or 9999) < 400)
-    local bg_lvl = tier_bg[i] or 1
-    local txt_lvl = hot and 15 or (tier_txt[i] or 4)
-    local bar_lvl = hot and 15 or (tier_bar[i] or 5)
-    local ctrl_lvl = hot and 12 or (tier_ctrl[i] or 3)
-
-    nodes[#nodes + 1] = { type = "rect", x = bar_x, y = y, w = bar_w, h = card_h, level = bg_lvl }
-
-    if is_macro then
-      if item.marquee_scrolls and item.marquee_loop then
-        local offset_px = math.max(0, math.floor(item.marquee_offset_px or 0))
-        local px_in_char = offset_px % 4
-        local start_ch = math.floor(offset_px / 4) + 1
-        local slice = string.sub(item.marquee_loop, start_ch, start_ch + 18)
-        nodes[#nodes + 1] = {
-          type = "text",
-          x = (bar_x + 2) - px_in_char,
-          y = y + 7,
-          face = 25,
-          size = 6,
-          text = slice,
-          level = txt_lvl,
-        }
-        -- Clip strictly to text band (y+1..y+7) without touching input strip (y+0), dest bars (y+8..), or sidebar (<=47)
-        nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X, y = y + 1, w = bar_x - M.MAIN_X, h = 7, level = 0 }
-        nodes[#nodes + 1] = { type = "rect", x = bar_x, y = y + 1, w = 2, h = 7, level = bg_lvl }
-        nodes[#nodes + 1] = { type = "rect", x = bar_x + bar_w - 2, y = y + 1, w = 2, h = 7, level = bg_lvl }
-        nodes[#nodes + 1] = { type = "rect", x = bar_x + bar_w, y = y + 1, w = 128 - (bar_x + bar_w), h = 7, level = 0 }
+  -- 2-line bottom bar (y = 108..127)
+  hline(nodes, list_bottom, 2)
+  if hdr.action_bar then
+    txt(nodes, 32, 117, trunc(hdr.action_bar.text, 12), 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, hdr.action_bar.progress or 0, { bg = 3, fg = 15 })
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local tl = snap.toast_lines
+    if tl and (tl[1] ~= "" or tl[2] ~= "") then
+      txt(nodes, 32, 117, trunc(string.upper(tl[1] or ""), 12), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(tl[2] or ""), 12), 0, "center")
+    else
+      local s = string.upper(snap.toast)
+      if #s <= 12 then
+        txt(nodes, 32, 121, trunc(s, 12), 0, "center")
       else
-        nodes[#nodes + 1] = {
-          type = "text",
-          x = bar_x + 2,
-          y = y + 7,
-          face = 25,
-          size = 6,
-          text = truncate(item.label or "", 17),
-          level = txt_lvl,
-        }
+        txt(nodes, 32, 117, trunc(string.sub(s, 1, 12), 12), 0, "center")
+        txt(nodes, 32, 125, trunc(string.sub(s, 13), 12), 0, "center")
       end
-
-      local sl_y0 = y + 8
-      for j, d in ipairs(dests) do
-        local bar_y = sl_y0 + (j - 1)
-        if bar_y >= y + card_h then break end
-        if d.has_value then
-          local dnorm = math.max(0, math.min(1, d.norm or 0))
-          local fill_w = math.floor(dnorm * bar_w + 0.5)
-          local dest_lvl = (j % 2 == 1) and bar_lvl or math.max(4, bar_lvl - 4)
-          if fill_w > 0 then
-            nodes[#nodes + 1] = {
-              type = "rect",
-              x = bar_x,
-              y = bar_y,
-              w = fill_w,
-              h = 1,
-              level = d.pickup_waiting and ((i <= 2) and 6 or 4) or dest_lvl,
-            }
-          end
-          if d.pickup_waiting and d.pickup_norm ~= nil then
-            local pnorm = math.max(0, math.min(1, d.pickup_norm))
-            local target_x = bar_x + clamp_int(math.floor(pnorm * (bar_w - 2) + 0.5), 0, bar_w - 2)
-            nodes[#nodes + 1] = {
-              type = "rect",
-              x = target_x,
-              y = bar_y,
-              w = 2,
-              h = 1,
-              level = (i <= 2) and 15 or 11,
-            }
-          end
-        end
-      end
-    else
-      if item.has_value then
-        local norm = math.max(0, math.min(1, item.norm or 0))
-        local fill_w = math.floor(norm * bar_w + 0.5)
-        if fill_w > 0 then
-          nodes[#nodes + 1] = {
-            type = "rect",
-            x = bar_x,
-            y = y + card_h - 1,
-            w = fill_w,
-            h = 1,
-            level = item.pickup_waiting and ((i == 1) and 6 or 4) or bar_lvl,
-          }
-        end
-        if item.pickup_waiting and item.pickup_norm ~= nil then
-          local pnorm = math.max(0, math.min(1, item.pickup_norm))
-          local target_x = bar_x + clamp_int(math.floor(pnorm * (bar_w - 3) + 0.5), 0, bar_w - 3)
-          nodes[#nodes + 1] = {
-            type = "rect",
-            x = target_x,
-            y = y + card_h - 1,
-            w = 3,
-            h = 1,
-            level = (i <= 2) and 15 or 11,
-          }
-        end
-      end
-
-      nodes[#nodes + 1] = {
-        type = "text",
-        x = bar_x + 2,
-        y = y + 7,
-        face = 25,
-        size = 6,
-        text = truncate(item.label or "", 11),
-        level = txt_lvl,
-      }
-
-      if item.value and item.value ~= "" then
-        nodes[#nodes + 1] = {
-          type = "text",
-          x = bar_x + bar_w - 2,
-          y = y + 7,
-          face = 25,
-          size = 6,
-          align = "right",
-          text = truncate(tostring(item.value), 5),
-          level = txt_lvl,
-        }
-      end
-    end
-
-    -- Top input strip (controller physical value), drawn after text masks on full card width
-    if item.ctrl_norm ~= nil then
-      local cnorm = math.max(0, math.min(1, item.ctrl_norm))
-      local ctrl_w = math.floor(cnorm * bar_w + 0.5)
-      if ctrl_w > 0 then
-        nodes[#nodes + 1] = {
-          type = "rect",
-          x = bar_x,
-          y = y,
-          w = ctrl_w,
-          h = 1,
-          level = ctrl_lvl,
-        }
-      end
-    end
-
-    cur_y = y + card_h + 2
-  end
-
-  -- Bottom black dither fade masks overflowing/exiting cards at y=58..63
-  nodes[#nodes + 1] = { type = "fade_bottom", x = M.MAIN_X, y = 58, w = M.MAIN_W, h = 6, level = 0 }
-end
-
-local CTRL_COL_X = { 59, 76, 93, 110 }
-
-local function render_ctrl_cells(nodes, cells, x_base, label_y, val_y, sect_active, focused_idx, muted)
-  for idx, cell in ipairs(cells or {}) do
-    local col = ((idx - 1) % 4) + 1
-    local row = (idx <= 4) and 0 or 1
-    local x = CTRL_COL_X[col] or x_base
-    local ly = label_y + (row * 18)
-    local vy = val_y + (row * 18)
-    local is_focus = sect_active and (idx == focused_idx)
-
-    local lbl_lvl = is_focus and (cell.readonly and 7 or 10) or (sect_active and 5 or 3)
-    local val_lvl = is_focus and (cell.readonly and 12 or 15) or (sect_active and 10 or 7)
-    if muted and not is_focus then
-      lbl_lvl = math.max(2, lbl_lvl - 1)
-      val_lvl = math.max(4, val_lvl - 3)
-    end
-
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = x,
-      y = ly,
-      face = 25,
-      size = 6,
-      text = cell.key,
-      level = lbl_lvl,
-    }
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = x,
-      y = vy,
-      face = 25,
-      size = 6,
-      text = truncate(cell.val, 4),
-      level = val_lvl,
-    }
-    if is_focus and not cell.readonly then
-      nodes[#nodes + 1] = {
-        type = "rect",
-        x = x,
-        y = vy + 1,
-        w = 13,
-        h = 1,
-        level = 12,
-      }
-    end
-  end
-end
-
-local function render_slider_overlay(nodes, ov)
-  nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X, y = 8, w = M.MAIN_W, h = 56, level = 0 }
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 52,
-    y = 17,
-    face = 25,
-    size = 6,
-    text = truncate(ov.title or "", 10),
-    level = 10,
-  }
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 123,
-    y = 17,
-    face = 25,
-    size = 6,
-    align = "right",
-    text = tostring(ov.value_text or ov.value or 0),
-    level = 15,
-  }
-
-  -- Slider bar track (x = 52..123, w = 72)
-  local bar_x, bar_y, bar_w, bar_h = 52, 29, 72, 8
-  nodes[#nodes + 1] = { type = "rect", x = bar_x, y = bar_y, w = bar_w, h = bar_h, level = 2 }
-  local pct = math.max(0, math.min(1, ov.norm or 0))
-  local inner_w = bar_w - 2
-  if ov.center_norm ~= nil then
-    local cx = bar_x + 1 + clamp_int(math.floor(inner_w * ov.center_norm + 0.5), 0, inner_w - 1)
-    nodes[#nodes + 1] = { type = "rect", x = cx, y = bar_y - 1, w = 1, h = bar_h + 2, level = 5 }
-  end
-  local fill_w = math.floor(inner_w * pct + 0.5)
-  if fill_w > 0 then
-    nodes[#nodes + 1] = { type = "rect", x = bar_x + 1, y = bar_y + 1, w = fill_w, h = bar_h - 2, level = 11 }
-  end
-  local cap_x = bar_x + 1 + math.max(0, math.min(inner_w - 2, fill_w - 1))
-  nodes[#nodes + 1] = { type = "rect", x = cap_x, y = bar_y - 1, w = 2, h = bar_h + 2, level = 15 }
-
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 52,
-    y = 47,
-    face = 25,
-    size = 6,
-    text = tostring(ov.min_text or ov.min or 0),
-    level = 5,
-  }
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 123,
-    y = 47,
-    face = 25,
-    size = 6,
-    align = "right",
-    text = tostring(ov.max_text or ov.max or 127),
-    level = 5,
-  }
-end
-
-local function render_list_overlay(nodes, ov)
-  nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X, y = 8, w = M.MAIN_W, h = 56, level = 0 }
-  local items = ov.items or {}
-  local total = #items
-  local cursor = clamp_int(ov.cursor or 1, 1, math.max(1, total))
-
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 51,
-    y = 14,
-    face = 25,
-    size = 6,
-    text = truncate(ov.title or "", 10),
-    level = 10,
-  }
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 123,
-    y = 14,
-    face = 25,
-    size = 6,
-    align = "right",
-    text = string.format("%d/%d", cursor, total),
-    level = 6,
-  }
-  nodes[#nodes + 1] = { type = "rect", x = 50, y = 16, w = 76, h = 1, level = 2 }
-
-  local visible = 4
-  local first_row = 1
-  if cursor > 2 and total > visible then
-    first_row = math.min(cursor - 1, total - visible + 1)
-  end
-  first_row = math.max(1, first_row)
-  local last_row = math.min(total, first_row + visible - 1)
-
-  for idx = first_row, last_row do
-    local row_i = idx - first_row
-    local y = 19 + (row_i * 10)
-    local is_cur = (idx == cursor)
-    if is_cur then
-      nodes[#nodes + 1] = { type = "rect", x = 50, y = y, w = 75, h = 9, level = 3 }
-    end
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = 52,
-      y = y + 6,
-      face = 25,
-      size = 6,
-      text = truncate(items[idx] or "", 17),
-      level = is_cur and 15 or 6,
-    }
-  end
-
-  if total > visible then
-    local track_h = 39
-    local thumb_h = math.max(5, math.floor(track_h * (visible / total) + 0.5))
-    local travel = math.max(0, track_h - thumb_h)
-    local thumb_y = 19 + math.floor(travel * ((first_row - 1) / math.max(1, total - visible)) + 0.5)
-    nodes[#nodes + 1] = { type = "rect", x = 126, y = 19, w = 1, h = track_h, level = 1 }
-    nodes[#nodes + 1] = { type = "rect", x = 126, y = thumb_y, w = 1, h = thumb_h, level = 9 }
-  end
-end
-
-local function render_guided_overlay(nodes, ge)
-  nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X, y = 8, w = M.MAIN_W, h = 56, level = 0 }
-  if ge.has_machines then
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = 50,
-      y = 15,
-      face = 25,
-      size = 6,
-      text = truncate("< " .. (ge.machine_label or "MACH") .. " >", 13),
-      level = 15,
-    }
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = 125,
-      y = 15,
-      face = 25,
-      size = 6,
-      align = "right",
-      text = string.format("%d/%d", ge.mach_idx or 1, ge.mach_count or 1),
-      level = 6,
-    }
-  else
-    nodes[#nodes + 1] = {
-      type = "text",
-      x = 50,
-      y = 15,
-      face = 25,
-      size = 6,
-      text = truncate(ge.role_label or "", 18),
-      level = 10,
-    }
-  end
-  nodes[#nodes + 1] = { type = "rect", x = 50, y = 17, w = 76, h = 1, level = 2 }
-
-  if ge.na then
-    nodes[#nodes + 1] = { type = "text", x = 88, y = 33, face = 25, size = 6, align = "center", text = "NOT USED IN", level = 8 }
-    nodes[#nodes + 1] = { type = "text", x = 88, y = 42, face = 25, size = 6, align = "center", text = truncate(ge.machine_label or "", 14), level = 15 }
-    nodes[#nodes + 1] = { type = "text", x = 88, y = 55, face = 25, size = 6, align = "center", text = "E2: MACHINE", level = 5 }
-    return
-  end
-
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 50,
-    y = 25,
-    face = 25,
-    size = 6,
-    text = truncate(ge.role_label or "", 10),
-    level = 10,
-  }
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 125,
-    y = 25,
-    face = 25,
-    size = 6,
-    align = "right",
-    text = truncate(tostring(ge.value_text or ""), 10),
-    level = 15,
-  }
-
-  if ge.is_list then
-    local items = ge.items or {}
-    local total = #items
-    local cursor = clamp_int(ge.cursor or 1, 1, math.max(1, total))
-    local visible = 3
-    local first_row = 1
-    if cursor > 2 and total > visible then
-      first_row = math.min(cursor - 1, total - visible + 1)
-    end
-    first_row = math.max(1, first_row)
-    local last_row = math.min(total, first_row + visible - 1)
-    for idx = first_row, last_row do
-      local row_i = idx - first_row
-      local y = 29 + (row_i * 10)
-      local is_cur = (idx == cursor)
-      if is_cur then
-        nodes[#nodes + 1] = { type = "rect", x = 50, y = y, w = 74, h = 9, level = 3 }
-      end
-      nodes[#nodes + 1] = {
-        type = "text",
-        x = 52,
-        y = y + 6,
-        face = 25,
-        size = 6,
-        text = truncate(items[idx] or "", 16),
-        level = is_cur and 15 or 6,
-      }
-    end
-    if total > visible then
-      local track_h = 29
-      local thumb_h = math.max(5, math.floor(track_h * (visible / total) + 0.5))
-      local travel = math.max(0, track_h - thumb_h)
-      local thumb_y = 29 + math.floor(travel * ((first_row - 1) / math.max(1, total - visible)) + 0.5)
-      nodes[#nodes + 1] = { type = "rect", x = 126, y = 29, w = 1, h = track_h, level = 1 }
-      nodes[#nodes + 1] = { type = "rect", x = 126, y = thumb_y, w = 1, h = thumb_h, level = 9 }
     end
   else
-    local bar_x, bar_y, bar_w, bar_h = 52, 32, 72, 7
-    nodes[#nodes + 1] = { type = "rect", x = bar_x, y = bar_y, w = bar_w, h = bar_h, level = 2 }
-    local pct = math.max(0, math.min(1, ge.norm or 0))
-    local inner_w = bar_w - 2
-    if ge.center_norm ~= nil then
-      local cx = bar_x + 1 + clamp_int(math.floor(inner_w * ge.center_norm + 0.5), 0, inner_w - 1)
-      nodes[#nodes + 1] = { type = "rect", x = cx, y = bar_y - 1, w = 1, h = bar_h + 2, level = 5 }
+    if shift then
+      txt(nodes, 2, 117, "H2:DUP", hdr.active_profile and 9 or 3, "left")
+      txt(nodes, 2, 125, "H3:SAV", 13, "left")
+    else
+      local cur_item = items[cursor]
+      if cur_item and cur_item.kind == "profile" then
+        txt(nodes, 2, 117, "H2:DEL", 5, "left")
+        txt(nodes, 2, 125, "H3:LOAD", 8, "left")
+      else
+        txt(nodes, 2, 117, "H3 CREATE", 8, "left")
+        txt(nodes, 2, 125, "PROFILE", 8, "left")
+      end
     end
-    local fill_w = math.floor(inner_w * pct + 0.5)
-    if fill_w > 0 then
-      nodes[#nodes + 1] = { type = "rect", x = bar_x + 1, y = bar_y + 1, w = fill_w, h = bar_h - 2, level = 11 }
-    end
-    local cap_x = bar_x + 1 + math.max(0, math.min(inner_w - 2, fill_w - 1))
-    nodes[#nodes + 1] = { type = "rect", x = cap_x, y = bar_y - 1, w = 2, h = bar_h + 2, level = 15 }
-    nodes[#nodes + 1] = { type = "text", x = 52, y = 47, face = 25, size = 6, text = tostring(ge.min_text or ge.min or 0), level = 6 }
-    nodes[#nodes + 1] = { type = "text", x = 123, y = 47, face = 25, size = 6, align = "right", text = tostring(ge.max_text or ge.max or 127), level = 6 }
-    nodes[#nodes + 1] = { type = "text", x = 52, y = 57, face = 25, size = 6, text = "RAW CC: " .. tostring(ge.raw_value or 0), level = 5 }
   end
 end
 
-local function render_inspector_main(nodes, ci, empty_title, empty_hint_k3, edit_overlay, guided_editor)
-  if not ci or ci.count == 0 then
-    nodes[#nodes + 1] = { type = "text", x = 88, y = 26, face = 25, size = 6, align = "center", text = empty_title, level = 6 }
-    nodes[#nodes + 1] = { type = "text", x = 88, y = 37, face = 25, size = 6, align = "center", text = empty_hint_k3, level = 4 }
-    nodes[#nodes + 1] = { type = "text", x = 88, y = 45, face = 25, size = 6, align = "center", text = "HOLD2 LEARN", level = 4 }
-    return
-  end
+--------------------------------------------------------------------------------
+-- Screen 2: CTRL (Depth 0 List, Bulk Watch, Depth 1 Detail)
+--------------------------------------------------------------------------------
 
-  if guided_editor then
-    render_guided_overlay(nodes, guided_editor)
-    return
-  end
+local function render_ctrl_bulk_watch(nodes, ctx)
+  local list_top, list_bottom = 22, 108
+  txt(nodes, 0, 15, "CHANGE DT2", 15, "left")
+  txt(nodes, 0, 21, "PARAMETERS", 9, "left")
+  hline(nodes, list_top, 1)
 
-  if edit_overlay then
-    if edit_overlay.kind == "slider" then
-      render_slider_overlay(nodes, edit_overlay)
-    else
-      render_list_overlay(nodes, edit_overlay)
+  local items = ctx.bulk_watch_items or {}
+  local cursor = ctx.bulk_watch_cursor or 1
+  local visible_rows = math.min(11, #items)
+  local glyph_height, row_pitch = 5, 7
+  local first_row_top = list_top + 1 + LIST_INSET
+  local start_i = math.max(1, math.min(cursor - 5, #items - visible_rows + 1))
+  for row = 0, visible_rows - 1 do
+    local idx = start_i + row
+    local baseline = first_row_top + glyph_height + row * row_pitch
+    txt(nodes, 0, baseline, trunc(items[idx], 12), idx == cursor and 15 or 5, "left")
+  end
+  local list_height = math.max(0, glyph_height + (visible_rows - 1) * row_pitch)
+  render_list_arrows(nodes, first_row_top, list_height,
+    start_i > 1, start_i + visible_rows - 1 < #items, 8)
+
+  hline(nodes, list_bottom, 2)
+  txt(nodes, 0, 117, "K2: STOP", 11, "left")
+end
+
+local function ctrl_row_height(item)
+  return item.kind == "map" and 11 or 5
+end
+
+local function render_ctrl_list(nodes, snap, ctx)
+  local hdr = snap.header or {}
+  local items = ctx.list_items or {}
+  local cursor = math.max(1, math.min(ctx.list_cursor or 1, #items))
+  local shift = (snap.shift == true)
+  local list_top, list_bottom = 22, 108 -- divider rows
+
+  local total, enabled = 0, 0
+  for _, it in ipairs(items) do
+    if it.kind == "map" then
+      total = total + 1
+      if it.enabled ~= false then enabled = enabled + 1 end
     end
-    return
+  end
+  local stats_lvl = shift and 2 or 7
+  txt(nodes, 0, 15, string.format("%03d TOTAL", total), stats_lvl, "left")
+  txt(nodes, 0, 21, string.format("%03d ENABLED", enabled), stats_lvl, "left")
+  hline(nodes, list_top, 1)
+
+  -- Single-line actions and two-line mappings share a scroll window.
+  -- Leave 5px at each end for the scroll arrows and their clearance.
+  local row_gap = 2
+  local list_space = list_bottom - list_top - 1
+  local budget = list_space - 2 * LIST_INSET
+  local first_i, last_i = cursor, math.min(cursor, #items)
+  local list_height = items[cursor] and ctrl_row_height(items[cursor]) or 0
+  while first_i > 1 do
+    local extra = row_gap + ctrl_row_height(items[first_i - 1])
+    if list_height + extra > budget then break end
+    list_height = list_height + extra
+    first_i = first_i - 1
+  end
+  while last_i < #items do
+    local extra = row_gap + ctrl_row_height(items[last_i + 1])
+    if list_height + extra > budget then break end
+    list_height = list_height + extra
+    last_i = last_i + 1
   end
 
-  local tab = ci.tab or 1
-  local muted = (ci.enabled == false)
-
-  -- Sub-tab strip (PRV | SRC | DST) at y=8..14
-  local tab_labels = { "PRV", "SRC", "DST" }
-  local tab_x = { 49, 75, 101 }
-  for ti = 1, 3 do
-    local is_sel = (tab == ti)
-    local x = tab_x[ti]
-    nodes[#nodes + 1] = { type = "rect", x = x, y = 8, w = 25, h = 7, level = is_sel and 12 or 2 }
-    nodes[#nodes + 1] = { type = "text", x = x + 12, y = 14, face = 25, size = 6, align = "center", text = tab_labels[ti], level = is_sel and 0 or 7 }
+  local first_row_top = list_top + 1 + LIST_INSET
+  local y = first_row_top
+  for i = first_i, last_i do
+    local it = items[i]
+    local sel = (i == cursor)
+    local l1 = shift and (sel and 2 or 1) or (sel and 15 or 5)
+    if it.kind ~= "map" then
+      txt(nodes, 0, y + 5, trunc(it.label, 12), l1, "left")
+    else
+      -- 1px gap within the pair, with a matching 3x11 ON/OFF bar.
+      local l2 = shift and (sel and 2 or 1) or (sel and 13 or 4)
+      if it.enabled ~= false then
+        rect(nodes, 1, y, 3, 11, shift and 1 or (sel and 15 or 5))
+      else
+        frame(nodes, 1, y, 3, 11, shift and 1 or (sel and 6 or 2))
+      end
+      txt(nodes, 6, y + 5, trunc(it.src_short, 11), l1, "left")
+      if it.has_gate then
+        txt(nodes, 62, y + 5, "G", shift and 1 or (sel and 10 or 3), "right")
+      end
+      txt(nodes, 6, y + 11, trunc(it.dst_short, 12), l2, "left")
+    end
+    y = y + ctrl_row_height(it) + row_gap
   end
+  render_list_arrows(nodes, first_row_top, list_height, first_i > 1, last_i < #items, shift and 2 or 8)
+
+  -- 2-line bottom bar (y = 108..127), matching PRFL rhythm
+  hline(nodes, list_bottom, 2)
+  local cur_item = items[cursor]
+  if hdr.action_bar then
+    txt(nodes, 32, 117, trunc(hdr.action_bar.text, 12), 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, hdr.action_bar.progress or 0, { bg = 3, fg = 15 })
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local tl = snap.toast_lines
+    if tl and (tl[1] ~= "" or tl[2] ~= "") then
+      txt(nodes, 32, 117, trunc(string.upper(tl[1] or ""), 12), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(tl[2] or ""), 12), 0, "center")
+    else
+      local s = string.upper(snap.toast)
+      if #s <= 12 then
+        txt(nodes, 32, 121, trunc(s, 12), 0, "center")
+      else
+        txt(nodes, 32, 117, trunc(string.sub(s, 1, 12), 12), 0, "center")
+        txt(nodes, 32, 125, trunc(string.sub(s, 13), 12), 0, "center")
+      end
+    end
+  elseif shift then
+    txt(nodes, 2, 117, "E1:SECTION", 9, "left")
+  else
+    if cur_item and cur_item.kind == "map" then
+      txt(nodes, 2, 117, (cur_item.enabled == false) and "K2:ON" or "K2:OFF", 6, "left")
+      txt(nodes, 62, 117, "K3:OPEN", 9, "right")
+      txt(nodes, 2, 125, "H2:DEL", 5, "left")
+    elseif cur_item then
+      txt(nodes, 2, 117, "H3:CREATE", 9, "left")
+    end
+  end
+end
+
+local function render_ctrl_detail(nodes, snap, ctx)
+  local shift = (snap.shift == true)
+  local tab = ctx.tab or 1 -- 1=SRC (VAL+GAT), 2=TGT d/N (DEST+SHP), 3=TGT +NEW
+  local param = ctx.param or 1
+
+  -- Match the two-line headers in the profile and mapping lists.
+  local tgt_y = 21
+  local src_lvl = shift and (tab == 1 and 5 or 1) or (tab == 1 and 15 or 4)
+  local tgt_lvl = shift and (tab ~= 1 and 5 or 1) or (tab ~= 1 and 15 or 4)
+  local arrow_lvl = shift and 3 or 10
+  local dst_idx = ctx.dst_idx or 1
+  local dst_cnt = math.max(1, ctx.dst_count or 1)
+  local tgt_suf = (tab == 3) and "NEW" or string.format("%d/%d", dst_idx, dst_cnt)
+  txt(nodes, 0, 15, "SRC", src_lvl, "left")
+  txt(nodes, 0, tgt_y, "TGT", tgt_lvl, "left")
+  if tab == 3 or (tab == 2 and dst_idx > 1) then
+    txt(nodes, 38, tgt_y, "<", arrow_lvl, "left")
+  end
+  txt(nodes, 50, tgt_y, tgt_suf, tgt_lvl, "center")
+  if tab == 2 then
+    txt(nodes, W - 1, tgt_y, ">", arrow_lvl, "right")
+  end
+  hline(nodes, 22, 1)
+
+  local is_lrn_src = (ctx.learn_side == "src")
+  local is_lrn_gate = (ctx.learn_side == "gate")
+  local is_lrn_dst = (ctx.learn_side == "dst")
 
   if tab == 1 then
-    -- PRV: compact overview card
-    local sum_lvl = muted and 4 or 12
-    nodes[#nodes + 1] = { type = "text", x = 50, y = 22, face = 25, size = 6, text = truncate(ci.src_summary or "---", 18), level = sum_lvl }
-    if ci.snap_include then
-      nodes[#nodes + 1] = { type = "text", x = 126, y = 22, face = 25, size = 6, align = "right", text = "SNP", level = 6 }
-    end
-    nodes[#nodes + 1] = { type = "rect", x = 50, y = 24, w = 76, h = 1, level = 2 }
+    if ctx.watch_screen then
+      txt(nodes, 32, 53, "WATCH ONLY", shift and 3 or 15, "center")
+      txt(nodes, 32, 69, "HOLD K2", shift and 2 or 7, "center")
+      txt(nodes, 32, 78, "FOR MIDI SRC", shift and 1 or 5, "center")
+    else
+      -- Top Quad (y = 24..61): VALUE (params 1..4 + hub 5)
+      local top_focus = (param <= 5) and param or 0
+      render_quad(nodes, ctx.src_cells, top_focus, {
+        learning = is_lrn_src,
+        text = is_lrn_src and (ctx.learn_probing and "PRB" or "STP") or "LRN",
+      }, { shift = shift, y_top = 24, y_bot = 61 })
 
-    local items = ci.dst_items or {}
-    local total = #items
-    local visible = 3
-    local cur = clamp_int(ci.dst_idx or 1, 1, math.max(1, total))
-    local first = clamp_int(cur - 1, 1, math.max(1, total - visible + 1))
-    local last = math.min(total, first + visible - 1)
-    for idx = first, last do
-      local row_i = idx - first
-      local y = 27 + (row_i * 10)
-      local it = items[idx]
-      local is_cur = (idx == cur)
-      if is_cur then
-        nodes[#nodes + 1] = { type = "rect", x = 49, y = y, w = 78, h = 9, level = 2 }
+      hline(nodes, 63, 1)
+
+      -- Bottom Quad (y = 65..105): GATE (params 6..9 + hub 10)
+      if ctx.is_watch then
+        txt(nodes, 32, 86, "SET SRC 1ST", shift and 1 or 3, "center")
+      else
+        local bot_focus = (param >= 6) and (param - 5) or 0
+        render_quad(nodes, ctx.gate_cells, bot_focus, {
+          learning = is_lrn_gate,
+          text = is_lrn_gate and (ctx.learn_probing and "PRB" or "STP") or "LRN",
+        }, { shift = shift, y_top = 65, y_bot = 105 })
       end
-      local left_s = string.format("D%d %s", it.idx or idx, it.summary or (it.trk .. " " .. it.par))
-      local right_s = (it.now and it.now ~= "--") and (it.mode .. " " .. it.now) or it.mode
-      nodes[#nodes + 1] = { type = "text", x = 51, y = y + 6, face = 25, size = 6, text = truncate(left_s, 13), level = is_cur and (muted and 6 or 14) or (muted and 4 or 8) }
-      nodes[#nodes + 1] = { type = "text", x = 125, y = y + 6, face = 25, size = 6, align = "right", text = right_s, level = is_cur and 10 or 5 }
     end
-    nodes[#nodes + 1] = { type = "text", x = 50, y = 62, face = 25, size = 6, text = "E1:MAP K2/3:TAB H2:LRN", level = 4 }
-  elseif tab == 2 then
-    -- SRC: full-screen VALUE + GATE (CTRL) or DT2 SRC (FDBK)
-    local has_gate = (ci.gate_cells ~= nil)
-    local src_active = (ci.param <= 4) or (ci.learn_side == "src")
-    local src_bg = (ci.learn_side == "src") and 15 or (src_active and 11 or 2)
-    local src_fg = (src_active or ci.learn_side == "src") and 0 or 6
-    nodes[#nodes + 1] = { type = "rect", x = 49, y = 17, w = 7, h = 19, level = src_bg }
-    nodes[#nodes + 1] = { type = "text_rot90", x = 50, y = 33, text = "SRC", level = src_fg }
-    render_ctrl_cells(nodes, ci.src_cells, 59, 23, 30, src_active, ci.param, muted)
 
-    if has_gate then
-      local gate_active = (ci.param >= 5) or (ci.learn_side == "gate")
-      local gate_bg = (ci.learn_side == "gate") and 15 or (gate_active and 11 or 2)
-      local gate_fg = (gate_active or ci.learn_side == "gate") and 0 or 6
-      nodes[#nodes + 1] = { type = "rect", x = 49, y = 39, w = 7, h = 19, level = gate_bg }
-      nodes[#nodes + 1] = { type = "text_rot90", x = 50, y = 55, text = "GAT", level = gate_fg }
-      render_ctrl_cells(nodes, ci.gate_cells, 59, 45, 52, gate_active, math.max(1, ci.param - 4), muted)
+  elseif tab == 2 then
+    -- Top Quad (y = 24..61): DEST (params 1..4 + hub 5)
+    local dst4 = ctx.dst_cells and { ctx.dst_cells[1], ctx.dst_cells[2], ctx.dst_cells[3], ctx.dst_cells[4] } or {}
+    local top_focus = (param <= 5) and param or 0
+    render_quad(nodes, dst4, top_focus, {
+      learning = is_lrn_dst,
+      text = is_lrn_dst and "STP" or "LRN",
+    }, { shift = shift, y_top = 24, y_bot = 61 })
+
+    hline(nodes, 63, 1)
+
+    -- Bottom Quad (y = 65..105): SHAPE (params 6..9 + hub 10 CurvePlot)
+    local has_shp = false
+    for i = 1, 4 do
+      if ctx.shp_cells and ctx.shp_cells[i] and not ctx.shp_cells[i].readonly then
+        has_shp = true
+        break
+      end
+    end
+    if ctx.is_watch and not has_shp then
+      txt(nodes, 32, 86, "WATCH ONLY", shift and 1 or 3, "center")
+    else
+      local bot_focus = (param >= 6) and (param - 5) or 0
+      render_quad(nodes, ctx.shp_cells, bot_focus, {
+        curve_info = ctx.curve_info,
+        text = ctx.curve_info and nil or "",
+      }, { shift = shift, y_top = 65, y_bot = 105 })
+    end
+
+  else
+    -- Tab 3: TGT +NEW (add another destination)
+    txt(nodes, 32, 56, "+ NEW", shift and 3 or 15, "center")
+    txt(nodes, 32, 66, "TARGET", shift and 2 or 9, "center")
+    txt(nodes, 32, 82, "K3 TO ADD", shift and 1 or 5, "center")
+  end
+
+  -- 2-line bottom control legend (y = 108..127)
+  local hdr = snap.header or {}
+  hline(nodes, 108, 2)
+  if hdr.action_bar then
+    txt(nodes, 32, 117, trunc(hdr.action_bar.text, 12), 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, hdr.action_bar.progress or 0, { bg = 3, fg = 15 })
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local tl = snap.toast_lines
+    if tl and (tl[1] ~= "" or tl[2] ~= "") then
+      txt(nodes, 32, 117, trunc(string.upper(tl[1] or ""), 12), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(tl[2] or ""), 12), 0, "center")
+    else
+      local s = string.upper(snap.toast)
+      if #s <= 12 then
+        txt(nodes, 32, 121, trunc(s, 12), 0, "center")
+      else
+        txt(nodes, 32, 117, trunc(string.sub(s, 1, 12), 12), 0, "center")
+        txt(nodes, 32, 125, trunc(string.sub(s, 13), 12), 0, "center")
+      end
+    end
+  elseif shift then
+    if ctx.is_draft then
+      txt(nodes, 2, 117, "K2:CANCEL", 9, "left")
+      txt(nodes, 2, 125, "K3:SAVE*", 15, "left")
+    else
+      txt(nodes, 2, 117, ctx.enabled and "K2:OFF" or "K2:ON", 9, "left")
+      if tab == 1 then
+        txt(nodes, 62, 117, "K3:LRN", 9, "right")
+        txt(nodes, 2, 125, "E2:WATCH", 8, "left")
+      elseif tab == 2 then
+        txt(nodes, 62, 117, (param == 10) and "K3:REL" or "K3:LRN", 9, "right")
+        txt(nodes, 2, 125, "E1:SECTION", 7, "left")
+      else
+        txt(nodes, 2, 125, "E1:SECTION", 7, "left")
+      end
     end
   else
-    -- DST: vertical list of all destinations, active one expanded
-    local items = ci.dst_items or {}
-    local total = #items
-    local cur = clamp_int(ci.dst_idx or 1, 1, math.max(1, total))
-    local has_prev = (cur > 1)
-    local has_next = (cur < total)
-    local cur_y = has_prev and 26 or 17
+    local shf_lvl = ctx.is_draft and 11 or 5
+    if tab == 3 then
+      txt(nodes, 1, 117, "E1:TABS", 5, "left")
+      txt(nodes, 63, 117, "K3:ADD", 13, "right")
+      txt(nodes, 63, 125, "H1:SHIFT", shf_lvl, "right")
+    elseif tab == 1 and ctx.watch_screen then
+      txt(nodes, 1, 117, "E1:TGT", 5, "left")
+      txt(nodes, 1, 125, "H2:SRC", 8, "left")
+      txt(nodes, 63, 125, "H1:SHIFT", shf_lvl, "right")
+    else
+      txt(nodes, 1, 117, "E2:PAR", 5, "left")
+      if param == 5 then
+        local lrn_on = (tab == 1 and is_lrn_src) or (tab == 2 and is_lrn_dst)
+        txt(nodes, 63, 117, lrn_on and "K3:STOP" or "K3:LRN", 11, "right")
+      elseif param == 10 then
+        if tab == 1 then
+          txt(nodes, 63, 117, is_lrn_gate and "K3:STOP" or "K3:LRN", 11, "right")
+        else
+          local rel = (ctx.curve_info and ctx.curve_info.range_rel) == true
+          txt(nodes, 63, 117, rel and "K3:ABS" or "K3:REL", 11, "right")
+        end
+      else
+        txt(nodes, 63, 117, "E3:VAL", 9, "right")
+      end
 
-    if has_prev then
-      local pi = items[cur - 1]
-      nodes[#nodes + 1] = { type = "rect", x = 49, y = 17, w = 78, h = 8, level = 1 }
-      nodes[#nodes + 1] = { type = "text", x = 51, y = 23, face = 25, size = 6, text = truncate(string.format("D%d %s %s", pi.idx, pi.trk, pi.par), 16), level = 6 }
-      nodes[#nodes + 1] = { type = "text", x = 125, y = 23, face = 25, size = 6, align = "right", text = pi.mode, level = 5 }
-    end
-
-    local dst_badge = total > 1 and ("D" .. tostring(cur)) or "DEST"
-    local dst_bg = (ci.learn_side == "dst") and 15 or 11
-    nodes[#nodes + 1] = { type = "rect", x = 49, y = cur_y, w = 7, h = 28, level = dst_bg }
-    nodes[#nodes + 1] = { type = "text_rot90", x = 50, y = cur_y + 23, text = dst_badge, level = 0 }
-    render_ctrl_cells(nodes, ci.dst_cells, 59, cur_y + 5, cur_y + 12, true, ci.param, muted)
-
-    if has_next then
-      local ni = items[cur + 1]
-      local ny = cur_y + 29
-      nodes[#nodes + 1] = { type = "rect", x = 49, y = ny, w = 78, h = 8, level = 1 }
-      nodes[#nodes + 1] = { type = "text", x = 51, y = ny + 6, face = 25, size = 6, text = truncate(string.format("D%d %s %s", ni.idx, ni.trk, ni.par), 16), level = 6 }
-      nodes[#nodes + 1] = { type = "text", x = 125, y = ny + 6, face = 25, size = 6, align = "right", text = ni.mode, level = 5 }
+      if tab == 1 then
+        if param >= 6 and ctx.has_gate then
+          txt(nodes, 1, 125, "H2:CLR", 5, "left")
+        elseif not ctx.is_watch then
+          txt(nodes, 1, 125, "H2:WTC", 5, "left")
+        end
+      elseif tab == 2 then
+        txt(nodes, 1, 125, "H2:DEL", 5, "left")
+      end
+      txt(nodes, 63, 125, "H1:SHIFT", shf_lvl, "right")
     end
   end
 end
 
-local function render_settings_overlay(nodes, ov)
-  nodes[#nodes + 1] = { type = "rect", x = 0, y = 0, w = 128, h = 64, level = 0 }
-  -- White header bar (y=0..6)
-  nodes[#nodes + 1] = { type = "rect", x = 0, y = 0, w = 128, h = 7, level = 15 }
-  local stng_title = ov.version and ("SETTINGS v" .. tostring(ov.version)) or "SETTINGS"
-  nodes[#nodes + 1] = { type = "text", x = 2, y = 6, face = 25, size = 6, text = stng_title, level = 0 }
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 126,
-    y = 6,
-    face = 25,
-    size = 6,
-    align = "right",
-    text = ov.reading and "READ 0x54" or "K2:ESC K3:GET",
-    level = 0,
-  }
-
-  -- Top row: 5 editable settings in a row (PC, SYNC, BOOT, REL, TRK)
-  local col_x = { 2, 27, 52, 77, 102 }
-  local cols = ov.cols or {}
-  for i = 1, 5 do
-    local c = cols[i]
-    if c then
-      local x = col_x[i]
-      local sel = (ov.col == i)
-      nodes[#nodes + 1] = { type = "rect", x = x, y = 9, w = 24, h = 13, level = sel and 12 or 2 }
-      nodes[#nodes + 1] = { type = "text", x = x + 12, y = 14, face = 25, size = 6, align = "center", text = c.key, level = sel and 1 or 6 }
-      nodes[#nodes + 1] = { type = "text", x = x + 12, y = 20, face = 25, size = 6, align = "center", text = c.val, level = sel and 0 or 12 }
-    end
-  end
-
-  nodes[#nodes + 1] = { type = "rect", x = 2, y = 24, w = 124, h = 1, level = 2 }
-
-  -- Live DT2 MIDI channels read from 0x54
-  local pc = ov.mcfg and ov.mcfg.port_config or nil
-  local auto_s = (ov.auto_channel and ov.auto_channel > 0) and string.format("%02d", ov.auto_channel) or "--"
-  local fx_s = (ov.fx_channel and ov.fx_channel > 0) and string.format("%02d", ov.fx_channel) or "--"
-  local out_ch_s = (pc and pc.output_ch) and string.upper(pc.output_ch) or "--"
-  local usb_s = "--"
-  if pc and pc.output_to then
-    usb_s = (pc.output_to == "usb" or pc.output_to == "midi+usb") and "USB" or "NOUSB"
-  end
-  nodes[#nodes + 1] = {
-    type = "text",
-    x = 2,
-    y = 31,
-    face = 25,
-    size = 6,
-    text = string.format("AU:%s FX:%s OUT:%s IO:%s", auto_s, fx_s, out_ch_s, usb_s),
-    level = 10,
-  }
-
-  local tc = ov.track_channels or {}
-  local has_live_cfg = (ov.mcfg ~= nil)
-  local r1, r2 = {}, {}
-  for t = 1, 8 do
-    local ch = has_live_cfg and (tc[t] or t) or 0
-    r1[t] = ch > 0 and string.format("%02d", ch) or "--"
-  end
-  for t = 9, 16 do
-    local ch = has_live_cfg and (tc[t] or t) or 0
-    r2[t - 8] = ch > 0 and string.format("%02d", ch) or "--"
-  end
-  local ch_lvl = has_live_cfg and 7 or 3
-  nodes[#nodes + 1] = { type = "text", x = 2, y = 38, face = 25, size = 6, text = "1-8 :" .. table.concat(r1, " "), level = ch_lvl }
-  nodes[#nodes + 1] = { type = "text", x = 2, y = 45, face = 25, size = 6, text = "9-16:" .. table.concat(r2, " "), level = ch_lvl }
-
-  nodes[#nodes + 1] = { type = "rect", x = 2, y = 48, w = 124, h = 1, level = 2 }
-
-  -- Diagnostics status bar
-  local diag = ov.diag or {}
-  if ov.reading and not diag.ready then
-    nodes[#nodes + 1] = { type = "text", x = 2, y = 58, face = 25, size = 6, text = "READING DT2 0x54...", level = 8 }
-  elseif not diag.ready and not diag.error and diag.connected ~= false then
-    nodes[#nodes + 1] = { type = "text", x = 2, y = 58, face = 25, size = 6, text = "DT2 0x54 NOT READ (K3 GET)", level = 8 }
-  elseif diag.ready and diag.ok then
-    nodes[#nodes + 1] = { type = "text", x = 2, y = 58, face = 25, size = 6, text = "DT2 MIDI OK (ENC/TRG/MT/USB)", level = 10 }
+local function render_ctrl(nodes, snap)
+  local ctx = snap.main and snap.main.ctrl or {}
+  if ctx.bulk_watch then
+    render_ctrl_bulk_watch(nodes, ctx)
+  elseif (ctx.depth or 0) == 0 then
+    render_ctrl_list(nodes, snap, ctx)
   else
-    nodes[#nodes + 1] = { type = "rect", x = 1, y = 49, w = 126, h = 1, level = 15 }
-    nodes[#nodes + 1] = { type = "rect", x = 1, y = 63, w = 126, h = 1, level = 15 }
-    nodes[#nodes + 1] = { type = "rect", x = 1, y = 49, w = 1, h = 15, level = 15 }
-    nodes[#nodes + 1] = { type = "rect", x = 126, y = 49, w = 1, h = 15, level = 15 }
-    local issues = diag.issues or {}
-    local line1 = "! " .. (issues[1] or "")
-    local i = 2
-    while issues[i] and (#line1 + 1 + #issues[i]) <= 30 do
-      line1 = line1 .. " " .. issues[i]
-      i = i + 1
+    render_ctrl_detail(nodes, snap, ctx)
+  end
+end
+
+--------------------------------------------------------------------------------
+-- Screen 3: FDBK (Depth 0 List, Depth 1 Detail)
+--------------------------------------------------------------------------------
+
+local function render_fdbk_list(nodes, snap, ctx)
+  local hdr = snap.header or {}
+  local items = ctx.list_items or {}
+  local cursor = ctx.list_cursor or 1
+  local shift = (snap.shift == true)
+
+  -- Tight 2-line top action block (+ NEW, PUSH ALL) matching PRFL & CTRL pixel rhythm
+  local vrows = {}
+  local start_rule_i = 1
+  if items[1] and items[2] and items[1].kind ~= "rule" and items[2].kind ~= "rule" then
+    vrows[#vrows + 1] = { kind = "actions", top = items[1], top_idx = 1, bot = items[2], bot_idx = 2, h = 15 }
+    start_rule_i = 3
+  end
+  for i = start_rule_i, #items do
+    vrows[#vrows + 1] = { kind = "rule", item = items[i], idx = i, h = 13, ink_h = 11 }
+  end
+
+  local cur_v = 1
+  for vi, vr in ipairs(vrows) do
+    if (vr.kind == "actions" and (cursor == vr.top_idx or cursor == vr.bot_idx))
+      or (vr.kind == "rule" and cursor == vr.idx) then
+      cur_v = vi
+      break
     end
-    local line2 = ""
-    while issues[i] and (#line2 + #issues[i] + 1) <= 27 do
-      line2 = (line2 == "") and issues[i] or (line2 .. " " .. issues[i])
-      i = i + 1
+  end
+
+  local y_top, y_bot = 10, 107
+  local budget = y_bot - y_top + 1
+  local start_v = cur_v
+  local used = vrows[cur_v] and (vrows[cur_v].ink_h or vrows[cur_v].h) or 0
+  while start_v > 1 do
+    local nh = vrows[start_v - 1].h
+    if used + nh > budget - 13 then break end
+    used = used + nh
+    start_v = start_v - 1
+  end
+  local total_from = 0
+  for vi = start_v, #vrows do
+    total_from = total_from + ((vi == #vrows and vrows[vi].ink_h) or vrows[vi].h)
+  end
+  while start_v > 1 and (total_from + vrows[start_v - 1].h) <= budget do
+    start_v = start_v - 1
+    total_from = total_from + vrows[start_v].h
+  end
+
+  local y = y_top
+  for vi = start_v, #vrows do
+    local vr = vrows[vi]
+    local ih = vr.ink_h or vr.h
+    if y + ih > y_bot + 1 then break end
+    if vr.kind == "actions" then
+      local sel_t = (cursor == vr.top_idx)
+      local sel_b = (cursor == vr.bot_idx)
+      local lvl_t = shift and (sel_t and 2 or 1) or (sel_t and 15 or 5)
+      local lvl_b = shift and (sel_b and 2 or 1) or (sel_b and 15 or 5)
+      txt(nodes, 2, y + 5, trunc(vr.top.label or "+ NEW", 10), lvl_t, "left")
+      txt(nodes, 2, y + 11, trunc(vr.bot.label or "PUSH ALL", 10), lvl_b, "left")
+      hline(nodes, y + 12, 1)
+    else
+      local it = vr.item
+      local sel = (vr.idx == cursor)
+      local is_on = (it.enabled ~= false)
+      -- Tight 2-line pair (1px intra-gap, 2px inter-gap) + flush 3x11 LED ON/OFF bar
+      local l1 = shift and (sel and 2 or 1) or (sel and 15 or 5)
+      local l2 = shift and (sel and 2 or 1) or (sel and 13 or 4)
+      local led_lvl = shift and 1 or (sel and 15 or 5)
+      if is_on then
+        rect(nodes, 1, y, 3, 11, led_lvl)
+      else
+        frame(nodes, 1, y, 3, 11, shift and 1 or (sel and 6 or 2))
+      end
+      txt(nodes, 6, y + 5, trunc(it.src_short, 12), l1, "left")
+      txt(nodes, 6, y + 11, trunc(it.dst_short, 12), l2, "left")
+      if (it.dst_count or 1) <= 1 and it.mode then
+        txt(nodes, 62, y + 11, trunc(it.mode, 3), shift and 1 or (sel and 9 or 3), "right")
+      end
     end
-    local rem = #issues - i + 1
-    if rem > 0 and line2 ~= "" then
-      line2 = line2 .. " +" .. rem
+    y = y + vr.h
+  end
+
+  -- 2-line bottom bar (y = 108..127), identical to CTRL Depth 0
+  hline(nodes, 108, 2)
+  local cur_item = items[cursor]
+  local vis_rules = math.max(0, #items - (start_rule_i - 1))
+  local rule_pos = (cur_item and cur_item.kind == "rule") and math.max(1, cursor - (start_rule_i - 1)) or 0
+  if hdr.action_bar then
+    txt(nodes, 32, 117, trunc(hdr.action_bar.text, 12), 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, hdr.action_bar.progress or 0, { bg = 3, fg = 15 })
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local tl = snap.toast_lines
+    if tl and (tl[1] ~= "" or tl[2] ~= "") then
+      txt(nodes, 32, 117, trunc(string.upper(tl[1] or ""), 12), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(tl[2] or ""), 12), 0, "center")
+    else
+      local s = string.upper(snap.toast)
+      if #s <= 12 then
+        txt(nodes, 32, 121, trunc(s, 12), 0, "center")
+      else
+        txt(nodes, 32, 117, trunc(string.sub(s, 1, 12), 12), 0, "center")
+        txt(nodes, 32, 125, trunc(string.sub(s, 13), 12), 0, "center")
+      end
     end
-    nodes[#nodes + 1] = { type = "text", x = 3, y = (line2 == "") and 58 or 55, face = 25, size = 6, text = truncate(line1, 30), level = 15 }
-    if line2 ~= "" then
-      nodes[#nodes + 1] = { type = "text", x = 3, y = 61, face = 25, size = 6, text = truncate(line2, 30), level = 13 }
+  elseif shift then
+    txt(nodes, 2, 117, "E1:SECTION", 9, "left")
+  else
+    if cur_item and cur_item.kind == "rule" then
+      txt(nodes, 2, 117, (cur_item.enabled == false) and "K2:ON" or "K2:OFF", 6, "left")
+      txt(nodes, 62, 117, "K3:OPEN", 9, "right")
+      txt(nodes, 2, 125, "H2:DEL", 5, "left")
+    elseif cur_item and cur_item.kind == "push_all" then
+      txt(nodes, 62, 117, "K3:PUSH", 9, "right")
+    else
+      txt(nodes, 62, 117, "K3:NEW", 9, "right")
     end
+    txt(nodes, 62, 125, string.format("%d/%d", rule_pos, vis_rules), 7, "right")
+  end
+end
+
+local function render_fdbk_detail(nodes, snap, ctx)
+  local shift = (snap.shift == true)
+  local tab = ctx.tab or 1 -- 1=SRC, 2=TGT d/N (MIDI OUT + SHAPE), 3=TGT NEW
+  local param = ctx.param or 1
+
+  -- Fixed 2-section top tab bar (y = 12..21)
+  local src_lvl = shift and (tab == 1 and 5 or 1) or (tab == 1 and 15 or 4)
+  local tgt_lvl = shift and (tab ~= 1 and 5 or 1) or (tab ~= 1 and 15 or 4)
+  local arrow_lvl = shift and 3 or 10
+  local dst_idx = ctx.dst_idx or 1
+  local dst_cnt = math.max(1, ctx.dst_count or 1)
+  local tgt_suf = (tab == 3) and "NEW" or string.format("%d/%d", dst_idx, dst_cnt)
+  txt(nodes, 2, 17, "SRC", src_lvl, "left")
+  txt(nodes, 22, 17, "TGT", tgt_lvl, "left")
+  if tab == 3 or (tab == 2 and dst_idx > 1) then
+    txt(nodes, 38, 17, "<", arrow_lvl, "left")
+  end
+  txt(nodes, 50, 17, tgt_suf, tgt_lvl, "center")
+  if tab == 2 then
+    txt(nodes, 62, 17, ">", arrow_lvl, "right")
+  end
+  hline(nodes, 20, 1)
+
+  local is_lrn_src = (ctx.learn_side == "src")
+  local is_lrn_dst = (ctx.learn_side == "dst")
+
+  if tab == 1 then
+    -- Spacious borderless quad for DT2/SYS Source (TRK / SEC / PAR / NOW + LRN hub)
+    render_quad(nodes, ctx.src_cells, param, {
+      learning = is_lrn_src,
+      text = is_lrn_src and "STP" or "LRN",
+    }, { shift = shift, y_top = 23, y_bot = 105 })
+
+  elseif tab == 2 then
+    -- Top Quad (y = 22..61): MIDI OUT (PRT / TYPE / CH / VAL + LRN hub)
+    local dst4 = ctx.dst_cells and { ctx.dst_cells[1], ctx.dst_cells[2], ctx.dst_cells[3], ctx.dst_cells[4] } or {}
+    local top_focus = (param <= 5) and param or 0
+    render_quad(nodes, dst4, top_focus, {
+      learning = is_lrn_dst,
+      text = is_lrn_dst and "STP" or "LRN",
+    }, { shift = shift, y_top = 22, y_bot = 61 })
+
+    hline(nodes, 63, 1)
+
+    -- Bottom Quad (y = 65..105): SHAPE (MODE / MIN / MAX / INV + PUSH/LED hub)
+    local bot_focus = (param >= 6) and (param - 5) or 0
+    render_quad(nodes, ctx.shp_cells, bot_focus, {
+      led_info = ctx.led_info,
+    }, { shift = shift, y_top = 65, y_bot = 105 })
+
+  else
+    -- Tab 3: TGT +NEW
+    txt(nodes, 32, 56, "+ NEW", shift and 3 or 15, "center")
+    txt(nodes, 32, 66, "TARGET", shift and 2 or 9, "center")
+    txt(nodes, 32, 82, "K3 TO ADD", shift and 1 or 5, "center")
+  end
+
+  -- 2-line bottom control legend (y = 108..127), 1:1 with CTRL Detail
+  local hdr = snap.header or {}
+  hline(nodes, 108, 2)
+  if hdr.action_bar then
+    txt(nodes, 32, 117, trunc(hdr.action_bar.text, 12), 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, hdr.action_bar.progress or 0, { bg = 3, fg = 15 })
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local tl = snap.toast_lines
+    if tl and (tl[1] ~= "" or tl[2] ~= "") then
+      txt(nodes, 32, 117, trunc(string.upper(tl[1] or ""), 12), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(tl[2] or ""), 12), 0, "center")
+    else
+      local s = string.upper(snap.toast)
+      if #s <= 12 then
+        txt(nodes, 32, 121, trunc(s, 12), 0, "center")
+      else
+        txt(nodes, 32, 117, trunc(string.sub(s, 1, 12), 12), 0, "center")
+        txt(nodes, 32, 125, trunc(string.sub(s, 13), 12), 0, "center")
+      end
+    end
+  elseif shift then
+    if ctx.is_draft then
+      txt(nodes, 2, 117, "K2:CANCEL", 9, "left")
+      txt(nodes, 2, 125, "K3:SAVE*", 15, "left")
+    else
+      txt(nodes, 2, 117, ctx.enabled and "K2:OFF" or "K2:ON", 9, "left")
+      if tab == 1 then
+        txt(nodes, 62, 117, "K3:LRN", 9, "right")
+      elseif tab == 2 then
+        txt(nodes, 62, 117, (param == 10) and "K3:PSH" or "K3:LRN", 9, "right")
+      end
+      txt(nodes, 2, 125, "E1:SECTION", 7, "left")
+    end
+  else
+    local shf_lvl = ctx.is_draft and 11 or 5
+    if tab == 3 then
+      txt(nodes, 1, 117, "E1:TABS", 5, "left")
+      txt(nodes, 63, 117, "K3:ADD", 13, "right")
+      txt(nodes, 63, 125, "H1:SHIFT", shf_lvl, "right")
+    else
+      txt(nodes, 1, 117, "E2:PAR", 5, "left")
+      if param == 5 then
+        local lrn_on = (tab == 1 and is_lrn_src) or (tab == 2 and is_lrn_dst)
+        txt(nodes, 63, 117, lrn_on and "K3:STOP" or "K3:LRN", 11, "right")
+      elseif param == 10 then
+        txt(nodes, 63, 117, "K3:PUSH", 11, "right")
+      else
+        txt(nodes, 63, 117, "E3:VAL", 9, "right")
+      end
+      txt(nodes, 1, 125, "H2:DEL", 5, "left")
+      txt(nodes, 63, 125, "H1:SHIFT", shf_lvl, "right")
+    end
+  end
+end
+
+local function render_fdbk(nodes, snap)
+  local ctx = snap.main and snap.main.fdbk or {}
+  if (ctx.depth or 0) == 0 then
+    render_fdbk_list(nodes, snap, ctx)
+  else
+    render_fdbk_detail(nodes, snap, ctx)
+  end
+end
+
+--------------------------------------------------------------------------------
+-- Screen 4: LIVE (Depth 0 Stage + Depth 1 Per-Slot Scope Inspector)
+--------------------------------------------------------------------------------
+
+local function render_live_scope(nodes, snap, scope)
+  local hdr = snap.header or {}
+  local shift = (snap.shift == true)
+  local entries = scope.entries or {}
+  local cur = scope.cursor or 1
+  local cur_e = entries[cur]
+
+  -- Compact 2-line header (y = 10..22), exact 1px-1px-1px rhythm matching PRFL/CTRL/FDBK
+  local hdr_r = string.format("%d/%d", scope.active_count or 0, scope.total_count or 0)
+  txt(nodes, 2, 15, "S" .. tostring(scope.slot) .. " SCOPE", shift and 2 or 12, "left")
+  txt(nodes, 62, 15, hdr_r, shift and 2 or 8, "right")
+  if cur_e then
+    txt(nodes, 2, 21, trunc(string.upper(cur_e.full_label or ""), 12), shift and 1 or 6, "left")
+  end
+  hline(nodes, 22, 1)
+
+  -- Borderless brightness-only list with flush 3x5 left LED ON/OFF bar (never dim muted text!)
+  local vis = 10
+  local start_i = math.max(1, math.min(cur - 4, math.max(1, #entries - vis + 1)))
+
+  for row = 0, vis - 1 do
+    local idx = start_i + row
+    local e = entries[idx]
+    if not e then break end
+    local ry = 25 + row * 8
+    local sel = (idx == cur)
+    local excl = (e.excluded == true)
+    if excl then
+      frame(nodes, 1, ry, 3, 5, shift and 1 or (sel and 6 or 2))
+    else
+      rect(nodes, 1, ry, 3, 5, shift and 1 or (sel and 15 or 5))
+    end
+    local txt_lvl = shift and (sel and 2 or 1) or (sel and 15 or 5)
+    local val_lvl = shift and 1 or (sel and 13 or 4)
+    txt(nodes, 6, ry + 5, trunc(e.code, 9), txt_lvl, "left")
+    txt(nodes, 63, ry + 5, trunc(e.value, 4), val_lvl, "right")
+  end
+
+  -- Unified 2-line bottom bar (y = 108..127)
+  hline(nodes, 108, 2)
+  if hdr.action_bar then
+    txt(nodes, 32, 117, trunc(hdr.action_bar.text, 12), 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, hdr.action_bar.progress or 0, { bg = 3, fg = 15 })
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local tl = snap.toast_lines
+    if tl and (tl[1] ~= "" or tl[2] ~= "") then
+      txt(nodes, 32, 117, trunc(string.upper(tl[1] or ""), 12), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(tl[2] or ""), 12), 0, "center")
+    else
+      local s = string.upper(snap.toast)
+      if #s <= 12 then
+        txt(nodes, 32, 121, trunc(s, 12), 0, "center")
+      else
+        txt(nodes, 32, 117, trunc(string.sub(s, 1, 12), 12), 0, "center")
+        txt(nodes, 32, 125, trunc(string.sub(s, 13), 12), 0, "center")
+      end
+    end
+  elseif shift then
+    txt(nodes, 2, 117, "E1:SECTION", 9, "left")
+  elseif cur_e then
+    txt(nodes, 1, 117, "K2:BACK", 6, "left")
+    txt(nodes, 63, 117, cur_e.excluded and "K3:ON" or "K3:MUTE", 11, "right")
+    txt(nodes, 1, 125, "H2:DEL", 5, "left")
+    txt(nodes, 63, 125, string.format("%d/%d", cur, #entries), 7, "right")
+  end
+end
+
+local function render_live_stage(nodes, snap)
+  local hdr = snap.header or {}
+  local main = snap.main or {}
+  local shift = (snap.shift == true)
+  local snaps = hdr.snapshots or { selected = 1, slots = {} }
+  local slots = snaps.slots or {}
+  local sel_slot = snaps.selected
+  if sel_slot == nil then sel_slot = 1 end
+  local morph = hdr.morph or {}
+  local morph_on = (morph.active == true) or ((morph.pos or 0) > 0)
+  local morph_slot = morph.target_slot
+
+  -- Row 1 (y = 11..15, baseline 16): Borderless 5-slot strip (LS | S1 | S2 | S3 | S4)
+  -- Pip row (y = 17): 5px underline for filled slots, 1px dot for selected empty slot
+  local slot_specs = {
+    { slot = 0, lbl = "LS", cx = 6 },
+    { slot = 1, lbl = "S1", cx = 19 },
+    { slot = 2, lbl = "S2", cx = 32 },
+    { slot = 3, lbl = "S3", cx = 45 },
+    { slot = 4, lbl = "S4", cx = 58 },
+  }
+  for _, sp in ipairs(slot_specs) do
+    local info = slots[sp.slot]
+    local filled = (info and info.filled == true)
+    local sel = (sp.slot == sel_slot)
+    local is_morph_tgt = (morph_on and morph_slot == sp.slot)
+    local lvl
+    if shift then
+      lvl = (sel or (sp.slot == 0 and filled)) and 2 or 1
+    elseif sel or is_morph_tgt then
+      lvl = 15
+    elseif sp.slot == 0 then
+      lvl = filled and 9 or 2
+    else
+      lvl = filled and 6 or 2
+    end
+    txt(nodes, sp.cx, 15, sp.lbl, lvl, "center")
+    if filled then
+      local pip_lvl = shift and 1 or ((sel or is_morph_tgt) and 15 or (sp.slot == 0 and 6 or 4))
+      rect(nodes, sp.cx - 2, 16, 5, 1, pip_lvl)
+    elseif sel then
+      rect(nodes, sp.cx, 16, 1, 1, shift and 1 or 7)
+    end
+  end
+
+  -- Row 2 (y = 18..22, baseline 23): Live Morph readout OR selected slot summary
+  local s_info = slots[sel_slot]
+  local s_filled = (s_info and s_info.filled == true)
+  local s_lbl = (sel_slot == 0) and "LS" or ("S" .. tostring(sel_slot))
+  local s_act = (s_info and s_info.active_count) or 0
+  local s_cnt = (s_info and s_info.count) or 0
+  local s_perf = s_filled and (sel_slot == 0 or s_act > 0)
+
+  if morph_on then
+    local mlbl = (morph_slot == 0) and "LS" or ("S" .. tostring(morph_slot or sel_slot))
+    local mpct = math.floor((morph.pos or 0) * 100 + 0.5)
+    txt(nodes, 2, 23, "MORPH " .. mlbl, shift and 4 or 15, "left")
+    txt(nodes, 62, 23, tostring(mpct) .. "%", shift and 4 or 15, "right")
+    render_bar(nodes, 0, 24, W, 2, morph.pos or 0, { bg = 2, fg = shift and 4 or 15 })
+  else
+    local meta_l
+    if not s_filled then
+      meta_l = s_lbl .. " EMPTY"
+    elseif sel_slot == 0 then
+      meta_l = string.format("LS %dP", s_cnt)
+    elseif s_act < s_cnt then
+      meta_l = string.format("%s %d/%d", s_lbl, s_act, s_cnt)
+    else
+      meta_l = string.format("%s %dP", s_lbl, s_cnt)
+    end
+    txt(nodes, 2, 23, meta_l, shift and (s_filled and 6 or 2) or (s_filled and 9 or 3), "left")
+    if s_perf then
+      txt(nodes, 62, 23, "0%", shift and 2 or 3, "right")
+    elseif s_filled and s_act == 0 then
+      txt(nodes, 62, 23, "MUTED", shift and 2 or 5, "right")
+    end
+    hline(nodes, 24, 1)
+  end
+
+  -- 4 MRU Live Parameter Cards (y = 27..105, 19px each); dims cleanly under K1 Shift spotlight
+  local items = main.items or {}
+  if #items == 0 then
+    txt(nodes, 32, 59, "NO ACTIVITY", shift and 2 or 7, "center")
+    txt(nodes, 32, 71, (main.map_count or 0) == 0 and "CTRL > +NEW" or "MOVE CTRL", shift and 1 or 4, "center")
+  else
+    local tier_lvl = { 15, 10, 7, 5, 3 }
+    local slide_px = math.floor((main.enter_ratio or 0) * 18 + 0.5)
+    for idx, it in ipairs(items) do
+      local cy = 27 + (idx - 1) * 19 - slide_px
+      if cy + 17 >= 26 and cy <= 106 then
+        local hot = (it.is_latest == true)
+        local lbl_lvl = shift and (hot and 2 or 1) or (hot and 15 or (tier_lvl[idx] or 5))
+        local bar_fg = shift and (hot and 2 or 1) or (hot and 15 or (idx == 2 and 10 or (idx == 3 and 7 or 5)))
+        local bar_bg = shift and 1 or 2
+
+        -- 1px Controller input strip at top of card
+        if it.ctrl_norm ~= nil then
+          render_bar(nodes, 2, cy, W - 4, 1, it.ctrl_norm, { bg = 1, fg = shift and 1 or (hot and 6 or 3) })
+        end
+
+        -- Label (Elektron code) + Value
+        txt(nodes, 2, cy + 10, trunc(it.label, it.is_macro and 12 or 10), lbl_lvl, "left")
+        if not it.is_macro and it.value and it.value ~= "" then
+          txt(nodes, 62, cy + 10, trunc(it.value, 4), shift and 1 or (hot and 15 or (lbl_lvl + 1)), "right")
+        end
+
+        -- Output bar(s): single 2px bar (bipolar if center_norm) or stacked 1px bars for macro
+        if it.is_macro and it.dests and #it.dests > 1 then
+          for di = 1, math.min(2, #it.dests) do
+            local d = it.dests[di]
+            render_bar(nodes, 2, cy + 12 + (di - 1) * 2, W - 4, 1, d.norm, {
+              bg = 1,
+              fg = bar_fg,
+              has_value = d.has_value,
+              center_norm = d.center_norm,
+              center_level = shift and 2 or 15,
+              pickup_norm = d.pickup_norm,
+            })
+          end
+        else
+          render_bar(nodes, 2, cy + 13, W - 4, 2, it.norm, {
+            bg = bar_bg,
+            fg = bar_fg,
+            has_value = it.has_value,
+            center_norm = it.center_norm,
+            center_level = shift and 2 or 15,
+            pickup_norm = it.pickup_norm,
+          })
+        end
+      end
+    end
+  end
+
+  -- Unified 2-line Bottom Bar (y = 108..127), consistent with PRFL / CTRL / FDBK
+  hline(nodes, 108, 2)
+  if hdr.action_bar then
+    txt(nodes, 32, 117, trunc(hdr.action_bar.text, 12), 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, hdr.action_bar.progress or 0, { bg = 3, fg = 15 })
+  elseif hdr.recall_banner then
+    local rc = hdr.recall_banner
+    local rc_lbl = (rc.slot == 0) and "LS" or ("S" .. tostring(rc.slot or 1))
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    txt(nodes, 32, 117, trunc("RECALL " .. rc_lbl, 12), 0, "center")
+    local cnt = tonumber(rc.count) or 0
+    txt(nodes, 32, 125, string.format("%d %s", cnt, cnt == 1 and "PARAM" or "PARAMS"), 0, "center")
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local tl = snap.toast_lines
+    if tl and (tl[1] ~= "" or tl[2] ~= "") then
+      txt(nodes, 32, 117, trunc(string.upper(tl[1] or ""), 12), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(tl[2] or ""), 12), 0, "center")
+    else
+      local s = string.upper(snap.toast)
+      if #s <= 12 then
+        txt(nodes, 32, 121, trunc(s, 12), 0, "center")
+      else
+        txt(nodes, 32, 117, trunc(string.sub(s, 1, 12), 12), 0, "center")
+        txt(nodes, 32, 125, trunc(string.sub(s, 13), 12), 0, "center")
+      end
+    end
+  elseif shift then
+    txt(nodes, 1, 117, hdr.armed and "K2:SAF" or "K2:ARM", hdr.armed and 11 or 15, "left")
+    txt(nodes, 63, 117, "K3:SYNC", 12, "right")
+    txt(nodes, 1, 125, "E1:SECT", 6, "left")
+  elseif morph_on then
+    local ls_filled = (slots[0] and slots[0].filled == true)
+    txt(nodes, 1, 117, "K2:LS", ls_filled and 10 or 3, "left")
+    txt(nodes, 63, 117, "K3:LOAD", s_perf and 12 or 3, "right")
+    txt(nodes, 1, 125, "E2:LS", ls_filled and 9 or 3, "left")
+    txt(nodes, 63, 125, "E3:S" .. tostring(sel_slot), s_perf and 9 or 3, "right")
+  elseif s_filled then
+    local ls_filled = (slots[0] and slots[0].filled == true)
+    txt(nodes, 1, 117, "K2:LS", ls_filled and 10 or 3, "left")
+    txt(nodes, 63, 117, "K3:LOAD", s_perf and 12 or 3, "right")
+    txt(nodes, 1, 125, "H3:SAV", 5, "left")
+    txt(nodes, 63, 125, "H1:SHIFT", 5, "right")
+  else
+    local ls_filled = (slots[0] and slots[0].filled == true)
+    txt(nodes, 1, 117, "K2:LS", ls_filled and 10 or 3, "left")
+    txt(nodes, 63, 117, "H3:SAVE", 12, "right")
+    txt(nodes, 1, 125, "E1:SLT", 5, "left")
+    txt(nodes, 63, 125, "H1:SHIFT", 5, "right")
+  end
+end
+
+local function render_live(nodes, snap)
+  local main = snap.main or {}
+  if main.depth == 1 and main.scope then
+    render_live_scope(nodes, snap, main.scope)
+  else
+    render_live_stage(nodes, snap)
+  end
+end
+
+--------------------------------------------------------------------------------
+-- Overlays: Guided Machine Editor, Settings, Confirm, Sync
+--------------------------------------------------------------------------------
+
+-- Full-screen transient value editor overlay (auto-closes on timeout or K3)
+local function render_edit_overlay(nodes, ov, snap)
+  rect(nodes, 0, 10, W, H - 10, 0)
+  txt(nodes, 2, 18, trunc(string.upper(ov.title or "EDIT"), 12), 11, "left")
+  hline(nodes, 21, 1)
+
+  if ov.kind == "list" and ov.items and #ov.items > 0 then
+    local items = ov.items
+    local cur = math.max(1, math.min(#items, ov.cursor or 1))
+    local vis = 7
+    local start_i = math.max(1, math.min(cur - 3, math.max(1, #items - vis + 1)))
+    for row = 0, vis - 1 do
+      local idx = start_i + row
+      local lbl = items[idx]
+      if not lbl then break end
+      local ry = 25 + row * 11
+      local sel = (idx == cur)
+      txt(nodes, 2, ry + 8, trunc(string.upper(tostring(lbl)), 12), sel and 15 or 4, "left")
+    end
+    hline(nodes, 108, 2)
+    if snap and snap.modal_close_progress then
+      txt(nodes, 32, 117, "CLOSING...", 15, "center")
+      render_bar(nodes, 2, 121, W - 4, 4, snap.modal_close_progress, { bg = 3, fg = 15 })
+    else
+      txt(nodes, 2, 117, "K2:ESC", 6, "left")
+      txt(nodes, 62, 117, "K3:OK", 11, "right")
+      txt(nodes, 2, 125, "E3:VAL", 5, "left")
+      txt(nodes, 62, 125, string.format("%d/%d", cur, #items), 7, "right")
+    end
+  else
+    local val_s = ov.value_text or tostring(ov.value or 0)
+    local min_s = ov.min_text or tostring(ov.min or 0)
+    local max_s = ov.max_text or tostring(ov.max or 127)
+    txt(nodes, 32, 54, trunc(string.upper(val_s), 12), 15, "center")
+    render_bar(nodes, 4, 65, W - 8, 4, ov.norm or 0, {
+      bg = 2,
+      fg = 15,
+      center_norm = ov.center_norm,
+      center_level = 9,
+    })
+    txt(nodes, 4, 79, trunc(string.upper(min_s), 6), 5, "left")
+    txt(nodes, 60, 79, trunc(string.upper(max_s), 6), 5, "right")
+    hline(nodes, 108, 2)
+    if snap and snap.modal_close_progress then
+      txt(nodes, 32, 117, "CLOSING...", 15, "center")
+      render_bar(nodes, 2, 121, W - 4, 4, snap.modal_close_progress, { bg = 3, fg = 15 })
+    else
+      txt(nodes, 2, 117, "K2:ESC", 6, "left")
+      txt(nodes, 62, 117, "K3:OK", 11, "right")
+      txt(nodes, 2, 125, "E3:VAL", 5, "left")
+      txt(nodes, 62, 125, "K1+E3:x8", 4, "right")
+    end
+  end
+end
+
+local function render_guided(nodes, ge, snap)
+  rect(nodes, 0, 10, W, H - 10, 0)
+  rect(nodes, 1, 11, W - 2, 9, 15)
+  txt(nodes, 32, 18, trunc(string.upper(ge.title or "GUIDE"), 12), 0, "center")
+
+  if ge.has_machines then
+    frame(nodes, 2, 24, W - 4, 11, 8)
+    txt(nodes, 4, 32, "<", 6, "left")
+    txt(nodes, 32, 32, trunc(string.upper(ge.machine_label or "MACH"), 9), 15, "center")
+    txt(nodes, 60, 32, ">", 6, "right")
+  end
+
+  local ry = ge.has_machines and 44 or 32
+  txt(nodes, 32, ry, trunc(string.upper(ge.role_label or ""), 12), 9, "center")
+
+  if ge.na then
+    txt(nodes, 32, 74, "N/A IN MACH", 6, "center")
+  elseif ge.is_list and ge.items then
+    local items = ge.items
+    local cur = math.max(1, math.min(#items, ge.cursor or 1))
+    local vis = 5
+    local start_i = math.max(1, math.min(cur - 2, math.max(1, #items - vis + 1)))
+    for row = 0, vis - 1 do
+      local idx = start_i + row
+      local lbl = items[idx]
+      if not lbl then break end
+      local iy = 52 + row * 11
+      local sel = (idx == cur)
+      if sel then rect(nodes, 2, iy, W - 4, 10, 15) end
+      txt(nodes, 32, iy + 8, trunc(string.upper(lbl), 11), sel and 0 or 8, "center")
+    end
+  else
+    txt(nodes, 32, 68, trunc(ge.value_text or "", 11), 15, "center")
+    frame(nodes, 3, 76, W - 6, 8, 7)
+    render_bar(nodes, 5, 78, W - 10, 4, ge.norm or 0, {
+      bg = 1,
+      fg = 15,
+      center_norm = ge.center_norm,
+      center_level = 9,
+    })
+    txt(nodes, 3, 93, trunc(ge.min_text or "", 5), 6, "left")
+    txt(nodes, 61, 93, trunc(ge.max_text or "", 5), 6, "right")
+  end
+
+  hline(nodes, 114, 2)
+  if snap and snap.modal_close_progress then
+    txt(nodes, 32, 121, "CLOSING...", 15, "center")
+    render_bar(nodes, 4, 123, W - 8, 3, snap.modal_close_progress, { bg = 3, fg = 15 })
+  else
+    txt(nodes, 2, 125, "K2:ESC", 7, "left")
+    txt(nodes, 62, 125, ge.na and "---" or "K3:OK", ge.na and 3 or 15, "right")
+  end
+end
+
+local function render_settings_diag(nodes, stng)
+  local diag = stng.diag or { ready = false, ok = false, issues = {} }
+  local issues = diag.issues or {}
+  local status_y, first_issue_y = 24, 30
+  local visible_rows = 2
+  if stng.reading then
+    txt(nodes, 0, status_y, "GET 0x54...", 15, "left")
+  elseif diag.ready and diag.ok then
+    txt(nodes, 0, status_y, "DT2 MIDI OK", 12, "left")
+  elseif diag.connected == false then
+    txt(nodes, 0, status_y, "DT2 NOT ON P1", 15, "left")
+  elseif diag.error then
+    txt(nodes, 0, status_y, "DT2 READ ERR", 15, "left")
+    txt(nodes, 0, first_issue_y, trunc(string.upper(issues[1] or ""), 15), 10, "left")
+  elseif diag.ready and #issues > 0 then
+    local scrollable = #issues > visible_rows
+    local cursor = math.max(1, math.min(stng.diag_idx or 1, #issues))
+    local first = math.min(cursor, math.max(1, #issues - visible_rows + 1))
+    local last = math.min(#issues, first + visible_rows - 1)
+    txt(nodes, 0, status_y, string.format("%d %s", #issues, #issues == 1 and "ISSUE" or "ISSUES"), 15, "left")
+    if scrollable then txt(nodes, W - 1, status_y, "E2:LIST", 7, "right") end
+    for i = first, last do
+      txt(nodes, 0, first_issue_y + (i - first) * 7, trunc(string.upper(issues[i]), 15),
+        (not scrollable or i == cursor) and 10 or 5, "left")
+    end
+  else
+    txt(nodes, 0, status_y, "NO DT2 CFG", 10, "left")
+  end
+
+  hline(nodes, 40, 1)
+  local au = stng.auto_channel or 0
+  local fx = stng.fx_channel or 0
+  txt(nodes, 0, 48, au > 0 and string.format("AUTO:%02d", au) or "AUTO:--", 9, "left")
+  txt(nodes, W - 1, 48, fx > 0 and string.format("FX:%02d", fx) or "FX:--", 9, "right")
+
+  -- Track and channel numbers in two columns, in track order.
+  local chs = stng.track_channels or {}
+  for track = 1, 16 do
+    local left = track % 2 == 1
+    local row = math.floor((track - 1) / 2)
+    txt(nodes, left and 0 or W - 1, 55 + row * 7, string.format("T%02d:%02d", track, tonumber(chs[track]) or track),
+      stng.active_track == track and 15 or 6, left and "left" or "right")
+  end
+end
+
+local function render_settings(nodes, stng, snap)
+  local config = stng.tab == 2
+  txt(nodes, 0, 6, "SETTINGS", 15, "left")
+  if stng.version then
+    txt(nodes, W - 1, 6, trunc(stng.version, 5), 7, "right")
+  end
+  hline(nodes, 8, 1)
+  -- The tab glyphs occupy y=10..14, with a blank row on either side.
+  txt(nodes, 0, 15, "DIAG", config and 4 or 15, "left")
+  txt(nodes, 20, 15, "CONFIG", config and 15 or 4, "left")
+  txt(nodes, W - 1, 15, "E1", 5, "right")
+  hline(nodes, 16, 1)
+
+  if config then
+    for i, col in ipairs(stng.cols or {}) do
+      local y = 35 + (i - 1) * 14
+      local sel = i == stng.col
+      txt(nodes, 0, y, trunc(col.key, 9), sel and 15 or 5, "left")
+      txt(nodes, W - 1, y, trunc(col.val, 4), sel and 15 or 7, "right")
+    end
+  else
+    render_settings_diag(nodes, stng)
+  end
+
+  hline(nodes, 108, 2)
+  if snap.modal_close_progress then
+    txt(nodes, 32, 117, "CLOSING...", 15, "center")
+    render_bar(nodes, 2, 121, W - 4, 4, snap.modal_close_progress, { bg = 3, fg = 15 })
+  elseif snap.toast and snap.toast ~= "" then
+    rect(nodes, 1, 110, W - 2, 17, 15)
+    local toast = string.upper(snap.toast)
+    if snap.toast_lines then
+      txt(nodes, 32, 117, trunc(string.upper(snap.toast_lines[1] or ""), 15), 0, "center")
+      txt(nodes, 32, 125, trunc(string.upper(snap.toast_lines[2] or ""), 15), 0, "center")
+    elseif #toast <= 15 then
+      txt(nodes, 32, 121, trunc(toast, 15), 0, "center")
+    else
+      txt(nodes, 32, 117, trunc(toast, 15), 0, "center")
+      txt(nodes, 32, 125, trunc(toast:sub(16), 15), 0, "center")
+    end
+  else
+    if config then
+      txt(nodes, 2, 117, "E2:SEL", 7, "left")
+      txt(nodes, 62, 117, "E3:VAL", 11, "right")
+      txt(nodes, 2, 125, "K2:BACK", 7, "left")
+    else
+      txt(nodes, 2, 117, "E1:TABS", 7, "left")
+      txt(nodes, 2, 125, "K3:GET", 11, "left")
+      txt(nodes, 62, 117, "K2:BACK", 7, "right")
+    end
+    txt(nodes, 62, 125, "H2:PANIC", 5, "right")
+  end
+end
+
+local function render_confirm(nodes, cf, snap)
+  -- Backdrop + centered modal card (60x72)
+  rect(nodes, 2, 28, W - 4, 72, 0)
+  frame(nodes, 2, 28, W - 4, 72, 15)
+
+  local title = string.upper(tostring(cf.title or "CONFIRM?"))
+  if #title <= 10 then
+    txt(nodes, 32, 44, title, 15, "center")
+  else
+    local sp = string.find(title, " ", 5)
+    if sp and sp <= 11 then
+      txt(nodes, 32, 40, trunc(string.sub(title, 1, sp - 1), 10), 15, "center")
+      txt(nodes, 32, 49, trunc(string.sub(title, sp + 1), 10), 15, "center")
+    else
+      txt(nodes, 32, 40, string.sub(title, 1, 10), 15, "center")
+      txt(nodes, 32, 49, trunc(string.sub(title, 11), 10), 15, "center")
+    end
+  end
+
+  -- Stacked full-width K2 & K3 buttons with explicit key labels
+  local c_lbl = "K2:" .. trunc(string.upper(cf.cancel_label or "NO"), 9)
+  local o_lbl = "K3:" .. trunc(string.upper(cf.ok_label or "YES"), 9)
+  frame(nodes, 4, 55, W - 8, 11, 7)
+  txt(nodes, 32, 63, c_lbl, 11, "center")
+
+  rect(nodes, 4, 69, W - 8, 11, 15)
+  txt(nodes, 32, 77, o_lbl, 0, "center")
+
+  -- Universal modal dismiss hint / live Hold K1 progress bar
+  if snap and snap.modal_close_progress then
+    txt(nodes, 32, 89, "CLOSING...", 15, "center")
+    render_bar(nodes, 6, 92, W - 12, 3, snap.modal_close_progress, { bg = 3, fg = 15 })
+  else
+    txt(nodes, 32, 92, "H1:CLOSE", 5, "center")
   end
 end
 
 function M.view(snap)
   local nodes = {}
-  local sec = snap.section or {}
-  if sec.id == "LIVE" then
-    -- Draw LIVE body first so header (y=0..6) and 1px gap (y=7) naturally mask entering top bars
-    render_live_lstsnc(nodes, snap)
-    nodes[#nodes + 1] = { type = "rect", x = M.MAIN_X, y = 7, w = M.MAIN_W, h = 1, level = 0 }
-    render_sidebar_header(nodes, snap.sections or {}, snap.page_accum or 0, snap.page_threshold)
-    render_main_header(nodes, snap.header or {}, sec, snap.confirm)
-    render_sidebar_controls(nodes, snap.controls or {})
-    render_dotted_divider(nodes)
+  if not snap then return nodes end
+
+  if snap.settings_overlay then
+    render_settings(nodes, snap.settings_overlay, snap)
   else
-    render_sidebar_header(nodes, snap.sections or {}, snap.page_accum or 0, snap.page_threshold)
-    render_main_header(nodes, snap.header or {}, sec, snap.confirm, snap.guided_editor)
-    render_sidebar_controls(nodes, snap.controls or {})
-    render_dotted_divider(nodes)
-    if sec.id == "PRFL" then
-      render_list_main(nodes, snap)
-    elseif sec.id == "CTRL" then
-      local ci = (snap.main and snap.main.ctrl) or (snap.header and snap.header.ctrl_info)
-      render_inspector_main(nodes, ci, "NO MAPPINGS", "HOLD3 +NEW", snap.edit_overlay, snap.guided_editor)
-    elseif sec.id == "FDBK" then
-      local fi = (snap.main and snap.main.fdbk) or (snap.header and snap.header.fdbk_info)
-      render_inspector_main(nodes, fi, "NO RULES", "HOLD3 +NEW", snap.edit_overlay, snap.guided_editor)
+    render_top_chrome(nodes, snap)
+    local sec_id = snap.section and snap.section.id or "LIVE"
+    if sec_id == "PRFL" then
+      render_prfl(nodes, snap)
+    elseif sec_id == "CTRL" then
+      render_ctrl(nodes, snap)
+    elseif sec_id == "FDBK" then
+      render_fdbk(nodes, snap)
+    else
+      render_live(nodes, snap)
+    end
+
+    if snap.guided_editor then
+      render_guided(nodes, snap.guided_editor, snap)
+    elseif snap.edit_overlay then
+      render_edit_overlay(nodes, snap.edit_overlay, snap)
     end
   end
 
-  if snap.settings_overlay then
-    render_settings_overlay(nodes, snap.settings_overlay)
+  if snap.confirm then
+    render_confirm(nodes, snap.confirm, snap)
   end
 
   if snap.syncing then
-    nodes[#nodes + 1] = {
+    push(nodes, {
       type = "sync_overlay",
       x = 0,
       y = 0,
-      w = 128,
-      h = 64,
+      w = W,
+      h = H,
       phase = snap.sync_phase or 0,
       status = snap.sync_status,
-    }
+    })
   end
+
   return nodes
 end
 

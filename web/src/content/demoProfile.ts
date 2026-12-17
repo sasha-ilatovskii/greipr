@@ -25,8 +25,7 @@ export function buildDemoProfile(): ProfileData {
         enabled: true,
         snap_include: true,
         source: {
-          port: null,
-          port_name: null,
+          port: 2,
           type: 'cc',
           enc_fmt: null,
           channel: 1,
@@ -60,8 +59,7 @@ export function buildDemoProfile(): ProfileData {
         enabled: true,
         snap_include: true,
         source: {
-          port: null,
-          port_name: null,
+          port: 2,
           type: 'cc',
           enc_fmt: null,
           channel: 1,
@@ -111,8 +109,7 @@ export function buildDemoProfile(): ProfileData {
         enabled: true,
         snap_include: true,
         source: {
-          port: null,
-          port_name: null,
+          port: 2,
           type: 'cc',
           enc_fmt: null,
           channel: 1,
@@ -146,8 +143,7 @@ export function buildDemoProfile(): ProfileData {
         enabled: true,
         snap_include: true,
         source: {
-          port: null,
-          port_name: null,
+          port: 2,
           type: 'cc',
           enc_fmt: 'twos-complement',
           channel: 1,
@@ -183,8 +179,7 @@ export function buildDemoProfile(): ProfileData {
         enabled: true,
         snap_include: true,
         source: {
-          port: null,
-          port_name: null,
+          port: 2,
           type: 'cc',
           enc_fmt: null,
           channel: 1,
@@ -219,7 +214,6 @@ export function buildDemoProfile(): ProfileData {
         snap_include: true,
         source: {
           port: null,
-          port_name: null,
           type: 'none',
           enc_fmt: null,
           channel: 1,
@@ -252,8 +246,7 @@ export function buildDemoProfile(): ProfileData {
         enabled: true,
         snap_include: false,
         source: {
-          port: null,
-          port_name: null,
+          port: 2,
           type: 'cc',
           enc_fmt: null,
           channel: 1,
@@ -286,8 +279,7 @@ export function buildDemoProfile(): ProfileData {
         },
         dests: [
           {
-            port: null,
-            port_name: null,
+            port: 2,
             type: 'note',
             channel: 1,
             number: 36,
@@ -310,8 +302,7 @@ export function buildDemoProfile(): ProfileData {
         },
         dests: [
           {
-            port: null,
-            port_name: null,
+            port: 2,
             type: 'note',
             channel: 1,
             number: 37,
