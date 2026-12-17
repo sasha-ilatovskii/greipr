@@ -2,6 +2,22 @@
 
 All notable changes to Greipr are documented in this file.
 
+## [v0.6.0] - 2026-12-17
+
+### Breaking Changes
+
+- **midi:** Use numeric ports and allow Digitakt II notes and 30 CCs on P01
+
+### Features
+
+- **norns-ui:** Refine portrait lists, mapping editor and settings
+- **norns-ui:** Switch portrait OLED font to tom-thumb (face 25, size 6)
+- **norns-ui:** Redesign vertical portrait UI across PRFL, CTRL, FDBK, LIVE
+
+### Fixes
+
+- **digitakt:** Restore the synced GRID Play Mode after Momentary release
+
 ## [v0.5.1] - 2026-12-16
 
 ### Features

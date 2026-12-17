@@ -48,7 +48,6 @@ describe("liveShaders mode selection & MRU telemetry", () => {
       sendMidiShort: () => {},
       sendMidiBytes: () => {},
       portName: (id) => (id === 1 ? "Elektron Digitakt II" : "XONE:K2"),
-      findDt2Port: () => 1,
       nowMs: () => now,
       getBpm: () => 120,
       onChange: () => {},
@@ -61,7 +60,6 @@ describe("liveShaders mode selection & MRU telemetry", () => {
         enabled: true,
         source: {
           port: 2,
-          port_name: "XONE:K2",
           type: "cc",
           channel: 1,
           number: 16,
@@ -90,7 +88,6 @@ describe("liveShaders mode selection & MRU telemetry", () => {
         enabled: true,
         source: {
           port: 2,
-          port_name: "XONE:K2",
           type: "cc",
           channel: 1,
           number: 17,

@@ -31,6 +31,7 @@ local RECALL_BATCH_INTERVAL_MS = 15
 local LEARN_REL_PROBE_MS = 300
 M.SNAP_TX_BATCH_SIZE = 24
 M.MAX_SNAP_PARAMS = 24 -- deprecated; kept only for legacy callers, no longer enforced
+M.DT2_PORT = 1
 
 local Router = {}
 Router.__index = Router
@@ -189,8 +190,7 @@ local function clone_mapping(m, next_id, dt2)
     enabled = m.enabled ~= false,
     snap_include = m.snap_include ~= false,
     source = {
-      port = src.port,
-      port_name = src.port_name,
+      port = tonumber(src.port),
       type = src_type,
       enc_fmt = (src_type == "cc") and src.enc_fmt or nil,
       channel = (src.channel and tonumber(src.channel)) or (has_src and 1 or nil),
@@ -230,7 +230,6 @@ local function clone_feedback_dest(d, parent_rule, src_spec, dt2)
   end
   return {
     port = dst.port,
-    port_name = dst.port_name,
     type = dst.type or "cc",
     channel = tonumber(dst.channel) or 1,
     number = tonumber(dst.number) or 0,
@@ -292,7 +291,6 @@ function M.new(deps)
     now_ms = deps.now_ms or function() return os.clock() * 1000 end,
     get_bpm = deps.get_bpm or function() return 120 end,
     port_name = deps.port_name or function(p) return "Port " .. tostring(p) end,
-    find_dt2_port = deps.find_dt2_port,
     unassigned_devices = deps.unassigned_devices or function() return {} end,
     on_change = deps.on_change or function() end,
 
@@ -1554,43 +1552,8 @@ function Router:load_profile_data(data)
 
   self.dirty = false
   self:reset_morph()
-  self:resolve_port_bindings()
   self:refresh_all_feedback()
   self.on_change("profile_loaded")
-end
-
--- Rebinds controller port indices by saved device name when USB enumeration order changes.
-function Router:resolve_port_bindings()
-  if not self.port_name then return false end
-  local by_name = {}
-  for p = 1, 16 do
-    if p ~= self.config.dt2_port then
-      local name = self.port_name(p)
-      if name and name ~= "" and name ~= "none" and not by_name[name] then
-        by_name[name] = p
-      end
-    end
-  end
-  local changed = false
-  for _, m in ipairs(self.mappings or {}) do
-    local s = m.source
-    if s and s.port_name and by_name[s.port_name] and s.port ~= by_name[s.port_name] then
-      s.port = by_name[s.port_name]
-      changed = true
-    end
-  end
-  for _, rule in ipairs(self.feedback_rules or {}) do
-    for _, d in ipairs(rule.dests or {}) do
-      if d.port_name and by_name[d.port_name] and d.port ~= by_name[d.port_name] then
-        d.port = by_name[d.port_name]
-        changed = true
-      end
-    end
-    if rule.dest and rule.dest.port_name and by_name[rule.dest.port_name] then
-      rule.dest.port = by_name[rule.dest.port_name]
-    end
-  end
-  return changed
 end
 
 function Router:validate_profile_data(data)
@@ -1650,6 +1613,7 @@ function Router:apply_config(cfg)
       self.config[k] = v
     end
   end
+  self.config.dt2_port = M.DT2_PORT
   self:ensure_dt2_port()
   self:broadcast_sys_feedback("sys.armed")
 end
@@ -1727,7 +1691,9 @@ function Router:send_target(target, value, origin_source, owner_pkey)
   local prev = self.param_state[key]
   self.param_state[key] = v
   self:disarm_pickups_for(key, owner_pkey)
-  self.send_midi(self.config.dt2_port, self.mc.cc_message(channel, param.cc, v))
+  local bytes = self.mc.cc_message(channel, param.cc, v)
+  self:record_echo(self.config.dt2_port, bytes)
+  self.send_midi(self.config.dt2_port, bytes)
   if prev ~= v then
     self:broadcast_feedback(key, v, origin_source)
   end
@@ -1753,6 +1719,7 @@ function Router:start_learn(on_capture, opts)
   self.learn.keep_active = false
   self.learn.detect_relative = (opts and opts.detect_relative == true)
   self.learn.gate_learn = (opts and opts.gate_learn == true)
+  self.learn.external_only = (opts and opts.external_only == true)
   self.learn.on_capture = on_capture
   self.learn.on_dt2 = nil
   self.learn.audition_target = nil
@@ -1786,6 +1753,7 @@ function Router:start_two_way_learn(opts)
   opts = opts or {}
   self.learn.active = true
   self.learn.keep_active = true
+  self.learn.external_only = true
   self.learn.on_capture = opts.on_ctrl
   self.learn.on_dt2 = opts.on_dt2
   self.learn.audition_target = nil
@@ -1961,7 +1929,8 @@ function Router:handle_dt2_midi(bytes)
       end
     end
 
-    if self.learn.active and self.learn.on_dt2 and learned_target then
+    local dst_learned = self.learn.active and self.learn.on_dt2 and learned_target
+    if dst_learned then
       local cb = self.learn.on_dt2
       if not self.learn.keep_active then
         self.learn.active = false
@@ -1971,7 +1940,13 @@ function Router:handle_dt2_midi(bytes)
       self.on_change("learn_captured")
     end
     self.on_change("dt2_cc")
+    if dst_learned then return end
   end
+
+  -- Native Digitakt traffic above still updates state and supports DST Learn.
+  if not self.mc.is_p01_source_event(event) then return false end
+  if self:is_echo(self.config.dt2_port, bytes) then return false end
+  return self:handle_mapping_midi(self.config.dt2_port, event)
 end
 
 local function should_passthrough(mode, event_type)
@@ -1989,7 +1964,7 @@ end
 function Router:has_nrpn_mapping(port_id)
   for _, m in ipairs(self.mappings) do
     if m.enabled and m.source.type == "nrpn"
-      and (m.source.port == nil or tonumber(m.source.port) == tonumber(port_id)) then
+      and tonumber(m.source.port) == tonumber(port_id) then
       return true
     end
   end
@@ -2037,8 +2012,7 @@ function Router:on_midi(port_id, bytes)
   end
 
   if port_id == self.config.dt2_port then
-    self:handle_dt2_midi(bytes)
-    return false
+    return self:handle_dt2_midi(bytes) == true
   end
   if bytes[1] >= 0xF8 then
     return false
@@ -2061,6 +2035,19 @@ function Router:on_midi(port_id, bytes)
     return false
   end
 
+  if self:handle_mapping_midi(port_id, event) then return true end
+
+  -- Only external ports can pass unmatched messages through to Digitakt II.
+  if self.config.armed and should_passthrough(self.config.passthrough, event.type) then
+    if self.mc.is_p01_source_event(event) then
+      self:record_echo(self.config.dt2_port, bytes)
+    end
+    self.send_midi(self.config.dt2_port, bytes)
+  end
+  return false
+end
+
+function Router:handle_mapping_midi(port_id, event)
   if event.type ~= "noteoff" then
     self.last_raw_event = {
       port = port_id,
@@ -2073,7 +2060,8 @@ function Router:on_midi(port_id, bytes)
   end
 
   -- Active MIDI Learn capture
-  if self.learn.active and event.type ~= "noteoff" and self.learn.on_capture then
+  if self.learn.active and event.type ~= "noteoff" and self.learn.on_capture
+    and (not self.learn.external_only or port_id ~= self.config.dt2_port) then
     local captured = {
       port = port_id,
       type = event.type,
@@ -2221,12 +2209,6 @@ function Router:on_midi(port_id, bytes)
     return true
   end
 
-  -- Unmapped message passthrough to Digitakt II
-  if self.config.armed and should_passthrough(self.config.passthrough, event.type) then
-    self.send_midi(self.config.dt2_port, bytes)
-    return false
-  end
-
   return false
 end
 
@@ -2271,54 +2253,21 @@ function Router:request_snapshot(slot, opts) dt2_sync.request_snapshot(self, slo
 function Router:sync_targets(targets, opts) return dt2_sync.sync_target_list(self, targets, opts) end
 
 local function is_dt_name(name)
-  return type(name) == "string" and string.find(string.lower(name), "digitakt", 1, true) ~= nil
-end
-
-function Router:auto_detect_dt2_port()
-  for p = 1, 16 do
-    if is_dt_name(self.port_name(p)) then
-      self.config.dt2_port = p
-      return p
-    end
-  end
-  if self.find_dt2_port then
-    local fallback = self.find_dt2_port()
-    if fallback then
-      self.config.dt2_port = fallback
-      return fallback
-    end
-  end
-  return nil
+  if type(name) ~= "string" then return false end
+  local lower = string.lower(name)
+  return string.find(lower, "digitakt", 1, true) ~= nil
+    or string.find(lower, "dt2", 1, true) ~= nil
 end
 
 function Router:is_dt2_connected()
-  local cur = self.config.dt2_port
-  if cur and is_dt_name(self.port_name(cur)) then
-    return true, cur
-  end
-  local detected = self:auto_detect_dt2_port()
-  if detected then
-    return true, detected
-  end
+  self.config.dt2_port = M.DT2_PORT
+  if is_dt_name(self.port_name(M.DT2_PORT)) then return true, M.DT2_PORT end
   return false, nil
 end
 
 function Router:ensure_dt2_port()
-  local cur = self.config.dt2_port
-  if cur and cur <= 16 and is_dt_name(self.port_name(cur)) then
-    self.boot_no_dt2 = false
-    self:resolve_port_bindings()
-    return cur
-  end
-  local detected = self:auto_detect_dt2_port()
-  if detected then
-    self.boot_no_dt2 = false
-    self:resolve_port_bindings()
-    return detected
-  end
-  self.config.dt2_port = self.config.dt2_port or 1
-  self:resolve_port_bindings()
-  return self.config.dt2_port
+  self.config.dt2_port = M.DT2_PORT
+  return M.DT2_PORT
 end
 
 return M

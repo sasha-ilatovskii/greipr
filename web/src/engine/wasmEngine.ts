@@ -32,7 +32,6 @@ export interface WasmHostCallbacks {
   sendMidiShort: (portId: number, b1: number, b2: number, b3: number, len: number) => void;
   sendMidiBytes: (portId: number, bytes: Uint8Array) => void;
   portName: (portId: number) => string;
-  findDt2Port: () => number | null;
   nowMs: () => number;
   getBpm: () => number;
   onChange: (reason: string) => void;
@@ -115,7 +114,6 @@ export class GreiprWasmEngine {
         callbacks.sendMidiBytes(portId, hexToBytes(hexStr));
       },
       port_name: (portId: number) => callbacks.portName(portId),
-      find_dt2_port: () => callbacks.findDt2Port() ?? undefined,
       now_ms: () => callbacks.nowMs(),
       get_bpm: () => callbacks.getBpm(),
       on_change: (reason: string) => callbacks.onChange(reason),

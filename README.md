@@ -39,7 +39,7 @@ Or copy into `~/dust/code/greipr` manually and restart / select **`GREIPR`** fro
 
 ## Digitakt II Setup
 
-Connect Digitakt II and your MIDI controller(s) to norns via USB. Greipr auto-detects Digitakt II and auto-assigns unassigned controllers to free MIDI vports (`SYSTEM > DEVICES > MIDI`).
+Connect Digitakt II and your MIDI controller(s) to norns via USB, then assign them in `SYSTEM > DEVICES > MIDI`: Digitakt II must be on P01; controllers may use P02..P16. Greipr listens to all 16 vports and never changes those assignments.
 
 Recommended settings on Digitakt II (**`SETTINGS > MIDI CONFIG > PORT CONFIG`**):
 

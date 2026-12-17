@@ -11,7 +11,7 @@ mappings:
     enabled: true
     snap_include: true
     source:
-      port_name: TestController
+      port: 2
       type: cc
       channel: 1
       number: 16
@@ -31,7 +31,7 @@ mappings:
   - name: Cur Tune Rel
     enabled: true
     source:
-      port_name: TestController
+      port: 2
       type: cc
       enc_fmt: twos-complement
       channel: 1
@@ -49,7 +49,7 @@ feedback_rules:
       track: 1
       parameter_id: track.mute
     dests:
-      - port_name: TestController
+      - port: 2
         type: note
         channel: 1
         number: 36
@@ -66,12 +66,14 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
   let sentMidi: Array<{ portId: number; bytes: number[] }>;
   let learnCaptures: LearnCapture[];
   let changes: string[];
+  let dt2Port: number;
 
   beforeEach(async () => {
     now = 1000;
     sentMidi = [];
     learnCaptures = [];
     changes = [];
+    dt2Port = 1;
 
     engine = await GreiprWasmEngine.create({
       sendMidiShort: (portId, b1, b2, b3, len) => {
@@ -81,11 +83,10 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
         sentMidi.push({ portId, bytes: Array.from(bytes) });
       },
       portName: (portId) => {
-        if (portId === 1) return 'Elektron Digitakt II';
+        if (portId === dt2Port) return 'Elektron Digitakt II';
         if (portId === 2) return 'XONE:K2';
         return 'none';
       },
-      findDt2Port: () => 1,
       nowMs: () => now,
       getBpm: () => 124,
       onChange: (reason) => changes.push(reason),
@@ -112,10 +113,19 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     expect(dataF?.machines?.length).toBeGreaterThanOrEqual(4);
   });
 
+  it('requires Digitakt II on P01 and reports a diagnostic issue when it is on another port', () => {
+    dt2Port = 2;
+    engine.onPortsChanged();
+    const snap = engine.getSnapshot();
+    expect(snap.dt2_connected).toBe(false);
+    expect(snap.diagnostics.issues).toContain('DT2 MUST BE P1');
+    expect(snap.config.dt2_port).toBe(1);
+  });
+
   it('routes controller CC -> DT2 CC with absolute and pickup modes', () => {
     engine.addMapping({
       enabled: true,
-      source: { port: 2, port_name: 'XONE:K2', type: 'cc', channel: 15, number: 16 },
+      source: { port: 2, type: 'cc', channel: 15, number: 16 },
       targets: [
         {
           track: 1,
@@ -147,7 +157,6 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     expect(learnCaptures[0]).toMatchObject({
       kind: 'src',
       port: 2,
-      port_name: 'XONE:K2',
       type: 'cc',
       channel: 15,
       number: 20,
@@ -162,6 +171,85 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
       track: 2,
       parameter_id: 'filter.frequency',
     });
+  });
+
+  it('limits P01 CC sources to the allowlist while keeping native CC state tracking', () => {
+    engine.startLearn('src');
+    expect(engine.onMidi(1, new Uint8Array([0xb0, 74, 50]))).toBe(false);
+    expect(engine.onMidi(1, new Uint8Array([0xe0, 0, 64]))).toBe(false);
+    expect(learnCaptures).toHaveLength(0);
+    engine.onMidi(1, new Uint8Array([0xb0, 15, 50]));
+    expect(learnCaptures[0]).toMatchObject({ kind: 'src', port: 1, number: 15 });
+
+    engine.loadProfile({
+      schema: 2,
+      mappings: [{
+        id: 1, name: 'P01 source', enabled: true, snap_include: true,
+        source: { port: 1, type: 'cc', channel: 1, number: 15, mode: 'absolute' },
+        targets: [{ track: 1, parameter_id: 'filter.frequency', mode: 'absolute', min: 0, max: 127 }],
+      }],
+      feedback_rules: [],
+      snapshots: {},
+    });
+    expect(engine.validateProfile(engine.exportProfile()).ok).toBe(true);
+    const legacy = engine.exportProfile();
+    legacy.mappings[0].source.number = 74;
+    expect(engine.validateProfile(legacy).errors).toContain('M1: P01 source requires a note or an allowed CC');
+
+    engine.applyConfig({ passthrough: 'all' });
+    expect(engine.onMidi(1, new Uint8Array([0xb0, 21, 60]))).toBe(false);
+    expect(sentMidi).toHaveLength(0);
+    expect(engine.onMidi(1, new Uint8Array([0xb0, 15, 61]))).toBe(true);
+    expect(sentMidi).toEqual([{ portId: 1, bytes: [0xb0, 74, 61] }]);
+
+    // An already-saved disallowed mapping cannot route the returning target CC,
+    // even after the echo guard has expired.
+    engine.loadProfile(legacy);
+    now += 150;
+    expect(engine.onMidi(1, new Uint8Array([0xb0, 74, 62]))).toBe(false);
+    expect(engine.getSnapshot().mappings[0].primary_val).toBe(62);
+    expect(sentMidi).toHaveLength(1);
+  });
+
+  it('learns P01 Note On and restores Momentary targets on Note Off', () => {
+    engine.startLearn('src');
+    engine.onMidi(1, new Uint8Array([0x82, 60, 0]));
+    expect(learnCaptures).toHaveLength(0);
+    engine.onMidi(1, new Uint8Array([0x92, 60, 80]));
+    expect(learnCaptures[0]).toMatchObject({
+      kind: 'src', port: 1, type: 'note', channel: 3, number: 60,
+    });
+
+    engine.loadProfile({
+      schema: 2,
+      mappings: [{
+        id: 1, name: 'P01 note', enabled: true, snap_include: true,
+        source: { port: 1, type: 'note', channel: 3, number: 60 },
+        targets: [{ track: 1, parameter_id: 'filter.frequency', mode: 'set', mom: true, min: 0, max: 100 }],
+      }],
+      feedback_rules: [],
+      snapshots: {},
+    });
+    expect(engine.validateProfile(engine.exportProfile()).ok).toBe(true);
+
+    engine.applyConfig({ passthrough: 'all' });
+    engine.onMidi(1, new Uint8Array([0xb0, 74, 40])); // Momentary anchor
+    expect(engine.onMidi(1, new Uint8Array([0x91, 60, 80]))).toBe(false);
+    expect(engine.onMidi(1, new Uint8Array([0x92, 61, 80]))).toBe(false);
+    expect(sentMidi).toHaveLength(0);
+
+    expect(engine.onMidi(1, new Uint8Array([0x92, 60, 80]))).toBe(true);
+    expect(engine.onMidi(1, new Uint8Array([0x82, 60, 64]))).toBe(true);
+    expect(sentMidi).toEqual([
+      { portId: 1, bytes: [0xb0, 74, 100] },
+      { portId: 1, bytes: [0xb0, 74, 40] },
+    ]);
+
+    // A P02 note forwarded to DT2 is not a new P01 performance event if echoed.
+    engine.onMidi(2, new Uint8Array([0x92, 60, 80]));
+    expect(sentMidi[2]).toEqual({ portId: 1, bytes: [0x92, 60, 80] });
+    expect(engine.onMidi(1, new Uint8Array(sentMidi[2].bytes))).toBe(false);
+    expect(sentMidi).toHaveLength(3);
   });
 
   it('keeps DT2 learn active in watch_bulk mode across multiple knobs and addMapping calls until stopped', () => {

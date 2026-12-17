@@ -172,7 +172,6 @@ class GreiprAppStore {
           this.midi?.sendBytes(portId, bytes);
         },
         portName: (portId) => this.midi?.getPortName(portId) ?? 'none',
-        findDt2Port: () => this.midi?.findDt2Slot() ?? null,
         nowMs: () => Math.floor(performance.now()),
         getBpm: () => this.clock.getBpm(performance.now()),
         onChange: (reason) => {

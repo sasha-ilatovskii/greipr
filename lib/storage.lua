@@ -29,7 +29,7 @@ local PROFILE_YAML_OPTS = {
     _root = { "schema", "updated_at", "mappings", "feedback_rules", "snapshots", "snap_exclude" },
     mappings_item = { "id", "name", "enabled", "snap_include", "source", "targets" },
     source = {
-      "port_name", "port", "type", "enc_fmt", "channel", "number", "mode",
+      "port", "type", "enc_fmt", "channel", "number", "mode",
       "gate_type", "gate_port", "gate_channel", "gate_number", "gate_timeout_ms",
       "track", "parameter_id",
     },
@@ -39,8 +39,8 @@ local PROFILE_YAML_OPTS = {
       "meta_arg", "meta_arg2",
     },
     feedback_rules_item = { "id", "name", "enabled", "source", "dests", "dest", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
-    dests_item = { "port_name", "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
-    dest = { "port_name", "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
+    dests_item = { "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
+    dest = { "port", "type", "channel", "number", "fb_mode", "min", "max", "out_val", "threshold", "invert" },
     snapshots_entry = { "ts", "count", "values", "targets", "excluded" },
   },
 }

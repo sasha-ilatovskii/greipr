@@ -260,8 +260,7 @@
 
   function createEmptyDest(): FeedbackDest {
     return {
-      port: null,
-      port_name: null,
+      port: 2,
       type: "note",
       channel: 1,
       number: 0,
@@ -419,7 +418,6 @@
           const dst = d.dests[selectedDestIdx];
           if (!dst) return;
           dst.port = cap.port ?? dst.port;
-          dst.port_name = cap.port_name ?? dst.port_name;
           dst.type = cap.type === "note" ? "note" : "cc";
           dst.channel = cap.channel ?? 1;
           dst.number = cap.number ?? 0;
@@ -542,26 +540,13 @@
   });
 
   const destPortOptions = $derived.by<SelectOption[]>(() => {
-    const opts: SelectOption[] = [
-      { value: "0", code: "NONE", label: "None (Output Disabled)" },
-    ];
-    for (const p of greipr.ports) {
-      if (p.slot !== null && !p.isDt2) {
-        opts.push({
-          value: String(p.slot),
-          code: `P${pad2(p.slot)}`,
-          label: p.name,
-        });
-      }
-    }
-    if (
-      activeDest?.port &&
-      !greipr.ports.some((x) => x.slot === activeDest?.port)
-    ) {
+    const opts: SelectOption[] = [];
+    for (let slot = 2; slot <= 16; slot += 1) {
+      const current = greipr.ports.find((p) => p.slot === slot);
       opts.push({
-        value: String(activeDest.port),
-        code: `P${pad2(activeDest.port)}`,
-        label: `${activeDest.port_name || "Offline"} (Offline)`,
+        value: String(slot),
+        code: `P${pad2(slot)}`,
+        label: current?.name ?? "Empty port",
       });
     }
     return opts;
@@ -2055,18 +2040,12 @@
                           <div class="source-quad">
                             <OptionStepper
                               label="PORT"
-                              value={String(activeDest.port ?? 0)}
+                              value={String(activeDest.port ?? 2)}
                               options={destPortOptions}
                               onchange={(val) => {
                                 const p = Number(val);
-                                const pObj = greipr.ports.find(
-                                  (x) => x.slot === p,
-                                );
                                 touchDraft((d) => {
-                                  d.dests[selectedDestIdx].port =
-                                    p === 0 ? null : p;
-                                  d.dests[selectedDestIdx].port_name =
-                                    pObj?.name ?? null;
+                                  d.dests[selectedDestIdx].port = p;
                                 });
                               }}
                             />

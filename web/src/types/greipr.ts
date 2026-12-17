@@ -16,6 +16,9 @@ export type GateType =
   | '2cm'
   | 'bof'
   | 'smg'
+  | 'cc:2cm'
+  | 'cc:bof'
+  | 'cc:smg'
   | 'note'
   | 'pitchbend'
   | 'channel-pressure'
@@ -39,7 +42,6 @@ export type FeedbackMode = 'value' | 'gate' | 'range';
 
 export interface MappingSource {
   port?: number | null;
-  port_name?: string | null;
   type: SourceType;
   enc_fmt?: EncFmt;
   channel: number;
@@ -47,7 +49,6 @@ export interface MappingSource {
   mode?: MappingMode;
   gate_type?: GateType;
   gate_port?: number | null;
-  gate_port_name?: string | null;
   gate_channel?: number | null;
   gate_number?: number | null;
   gate_timeout_ms?: number | null;
@@ -102,7 +103,6 @@ export interface FeedbackSource {
 
 export interface FeedbackDest {
   port?: number | null;
-  port_name?: string | null;
   type: 'cc' | 'note';
   channel: number;
   number: number;
@@ -232,7 +232,6 @@ export interface MruEntry {
 export interface LearnCapture {
   kind: 'src' | 'gate' | 'dst';
   port?: number;
-  port_name?: string;
   type?: SourceType;
   enc_fmt?: EncFmt;
   channel?: number;
@@ -383,6 +382,8 @@ export interface GreiprCatalog {
   sys_states: SysStateDef[];
   glide_rates: Array<{ beats: number; label: string }>;
   enc_scales: Array<{ scale: number; label: string }>;
+  p01_source_ccs: number[];
+  p01_default_cc: number;
 }
 
 export interface ProfileData {

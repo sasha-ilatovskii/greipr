@@ -20,8 +20,15 @@ function M.is_echo(r, port_id, bytes)
 end
 
 function M.record_echo(r, port_id, bytes)
+  local now = r.now_ms()
+  if now >= (r.echo_cleanup_at or 0) then
+    for fp, until_ms in pairs(r.echo_guard) do
+      if now > until_ms then r.echo_guard[fp] = nil end
+    end
+    r.echo_cleanup_at = now + 1000
+  end
   local fp = r.mc.fingerprint(port_id, bytes)
-  r.echo_guard[fp] = r.now_ms() + ECHO_TTL_MS
+  r.echo_guard[fp] = now + ECHO_TTL_MS
 end
 
 function M.clear_rule_runtime(r, rule)
