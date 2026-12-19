@@ -402,7 +402,13 @@ local function read_param_at(reader, base0, param, track)
   if sx.encoding == "u16be" then
     local stored = reader.u16be(pos0)
     if not stored then return nil end
-    return clamp_param_val(param, math.floor(stored * (sx.scale or (1 / 256)) + 0.5))
+    local value = stored * (sx.scale or (1 / 256))
+    if param.nrpn_tx_steps then return value end
+    return clamp_param_val(param, math.floor(value + 0.5))
+  elseif sx.encoding == "u16be_field" then
+    local raw = reader.u16be(pos0)
+    if not raw or raw > sx.raw_max then return nil end
+    return clamp_param_val(param, (raw & sx.mask) >> sx.shift)
   elseif sx.encoding == "u16be_track_bit" then
     local raw = reader.u16be(pos0)
     if not raw then return nil end
@@ -424,7 +430,7 @@ local function read_param_at(reader, base0, param, track)
 end
 
 local function param_byte_width(sx)
-  return (sx.encoding == "u16be" or sx.encoding == "u16be_track_bit") and 2 or 1
+  return (sx.encoding == "u16be" or sx.encoding == "u16be_field" or sx.encoding == "u16be_track_bit") and 2 or 1
 end
 
 local function validate_kit_header(reader, kit_base0)

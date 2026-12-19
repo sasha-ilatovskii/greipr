@@ -47,11 +47,13 @@ export interface MappingSource {
   channel: number;
   number: number;
   mode?: MappingMode;
+  note_thru?: boolean;
   gate_type?: GateType;
   gate_port?: number | null;
   gate_channel?: number | null;
   gate_number?: number | null;
   gate_timeout_ms?: number | null;
+  gate_note_thru?: boolean;
 }
 
 export interface MappingTarget {
@@ -67,6 +69,7 @@ export interface MappingTarget {
   enc_scale?: number;
   nudge_step?: number;
   nudge_cycle?: boolean;
+  nudge_values?: number[];
   attr_beats?: number;
   attr_return?: boolean;
   meta_arg?: string | number | boolean | null;
@@ -157,6 +160,7 @@ export interface GreiprConfig {
   armed: boolean;
   auto_channel: number;
   fx_channel: number;
+  dt2_send_mode: 'cc' | 'hybrid';
   passthrough: 'off' | 'notes' | 'all';
   sync_on_pc: boolean;
   startup_sync: 'needed' | 'always' | 'off';
@@ -345,6 +349,7 @@ export interface Dt2ParamDef {
   values?: Array<{ short: string; label: string }>;
   machine_dependent: boolean;
   machine_group?: string | null;
+  nrpn_tx_steps?: number;
   machines?: MachineViewSpec[];
 }
 

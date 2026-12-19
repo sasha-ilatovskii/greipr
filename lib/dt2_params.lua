@@ -287,7 +287,9 @@ local function p(section, id, label, short, cc, opts)
     label = label,
     short = short,
     cc = cc,
+    cc_lsb = opts.cc_lsb,
     nrpn = encode_nrpn(opts.nrpn),
+    nrpn_tx_steps = opts.nrpn_tx_steps,
     alt_nrpn = encode_nrpn(opts.alt_nrpn),
     kind = kind,
     is_fx = opts.is_fx == true,
@@ -312,6 +314,10 @@ local function s_u8(offset, mask, shift)
   return { scope = "sound", offset = offset, encoding = "u8", scale = 1, mask = mask, shift = shift }
 end
 
+local function s_sample_index(mask, shift)
+  return { scope = "sound", offset = 100, encoding = "u16be_field", mask = mask, shift = shift, raw_max = 1015 }
+end
+
 local function s_bit(offset, mask)
   return { scope = "sound", offset = offset, encoding = "bitfield", mask = mask or 1, scale = 1 }
 end
@@ -332,8 +338,8 @@ M.PARAMETERS = {
   -- Source (B.3)
   p("Source", "source.tune",         "Tune",         "Tune",     16, { nrpn = { 1, 0 }, min = 4, max = 124, display_offset = -64, display_style = "tune", machine_group = "source", machine_specs = SOURCE_TUNE_SPECS, sysex = s_u16(94) }),
   p("Source", "source.playMode",     "Play mode",    "PlayMd",   17, { nrpn = { 1, 1 }, kind = "enum", values = PLAY_MODE_VALUES, sysex = s_u16(96) }),
-  p("Source", "source.sample.slot",  "Sample slot",  "SmpSlot",  19, { nrpn = { 1, 8 }, sysex = s_u8(101, 0x7F) }),
-  p("Source", "source.sample.bank",  "Sample bank",  "SmpBank",  24, { nrpn = { 1, 9 }, kind = "enum", values = SAMPLE_BANK_VALUES, sysex = s_u8(101, 0x80, 7) }),
+  p("Source", "source.sample.slot",  "Sample slot",  "SmpSlot",  19, { nrpn = { 1, 8 }, sysex = s_sample_index(0x07F, 0) }),
+  p("Source", "source.sample.bank",  "Sample bank",  "SmpBank",  24, { nrpn = { 1, 9 }, kind = "enum", values = SAMPLE_BANK_VALUES, sysex = s_sample_index(0x380, 7) }),
   p("Source", "source.dataE",        "Data E",       "Src E",    20, { nrpn = { 1, 4 }, machine_dependent = true, machine_group = "source", machine_specs = SOURCE_DATA_E_SPECS, sysex = s_u16(106) }),
   p("Source", "source.dataF",        "Data F",       "Src F",    21, { nrpn = { 1, 5 }, machine_dependent = true, machine_group = "source", machine_specs = SOURCE_DATA_F_SPECS, sysex = s_u16(108) }),
   p("Source", "source.dataG",        "Data G",       "Src G",    22, { nrpn = { 1, 6 }, machine_dependent = true, machine_group = "source", machine_specs = SOURCE_DATA_G_SPECS, sysex = s_u16(110) }),
@@ -343,15 +349,17 @@ M.PARAMETERS = {
   p("Filter", "filter.frequency",        "Frequency",     "Flt Frq",  74, { nrpn = { 1, 20 }, machine_group = "filter", machine_specs = FILTER_FREQ_SPECS, sysex = s_u16(116) }),
   p("Filter", "filter.dataF",            "Reso / Data F", "Flt Res",  75, { nrpn = { 1, 21 }, machine_dependent = true, machine_group = "filter", machine_specs = FILTER_DATA_F_SPECS, sysex = s_u16(118) }),
   p("Filter", "filter.dataG",            "Type / Data G", "Flt Typ",  76, { nrpn = { 1, 22 }, machine_dependent = true, machine_group = "filter", machine_specs = FILTER_DATA_G_SPECS, sysex = s_u16(114) }),
-  p("Filter", "filter.envelope.depth",   "Env depth",     "Flt Dep",  77, { nrpn = { 1, 23 }, display_offset = -64, sysex = s_u8(120) }),
+  -- The hardware sends 1/26 for Env Depth and reserves 1/23 for Env Delay.
+  p("Filter", "filter.envelope.depth",   "Env depth",     "Flt Dep",  77, { nrpn = { 1, 26 }, display_offset = -64, sysex = s_u8(120) }),
   p("Filter", "filter.envelope.attack",  "Env attack",    "Flt Atk",  70, { nrpn = { 1, 16 }, sysex = s_u16(124) }),
   p("Filter", "filter.envelope.decay",   "Env decay",     "Flt Dec",  71, { nrpn = { 1, 17 }, sysex = s_u16(126) }),
   p("Filter", "filter.envelope.sustain", "Env sustain",   "Flt Sus",  72, { nrpn = { 1, 18 }, sysex = s_u16(128) }),
   p("Filter", "filter.envelope.release", "Env release",   "Flt Rel",  73, { nrpn = { 1, 19 }, sysex = s_u16(130) }),
-  p("Filter", "filter.envelope.delay",   "Env delay",     "Flt Dly",  91, { sysex = s_u16(122) }),
+  p("Filter", "filter.envelope.delay",   "Env delay",     "Flt Dly",  91, { nrpn = { 1, 23 }, sysex = s_u16(122) }),
   p("Filter", "filter.keyTracking",      "Key tracking",  "KeyTrk",   92, { nrpn = { 1, 69 }, sysex = s_u16(132) }),
-  p("Filter", "filter.base",             "Base",          "Flt Bas",  26, { nrpn = { 1, 51 }, sysex = s_u8(134) }),
-  p("Filter", "filter.width",            "Width",         "Flt Wid",  27, { nrpn = { 1, 52 }, sysex = s_u8(136) }),
+  -- DT2 sends 1/24 and 1/25 for Base and Width. Appendix B lists 1/51 and 1/52.
+  p("Filter", "filter.base",             "Base",          "Flt Bas",  26, { nrpn = { 1, 24 }, sysex = s_u8(134) }),
+  p("Filter", "filter.width",            "Width",         "Flt Wid",  27, { nrpn = { 1, 25 }, sysex = s_u8(136) }),
   p("Filter", "filter.envelope.reset",   "Env reset",     "Flt Rst", 111, { nrpn = { 1, 68 }, kind = "toggle", sysex = s_u8(138) }),
 
   -- Amp (B.5)
@@ -367,102 +375,105 @@ M.PARAMETERS = {
   p("Amp", "amp.delaySend",          "Delay send",        "Dly Snd",  84, { nrpn = { 1, 36 }, sysex = s_u16(154) }),
   p("Amp", "amp.reverbSend",         "Reverb send",       "Rev Snd",  85, { nrpn = { 1, 37 }, sysex = s_u16(156) }),
   p("Amp", "amp.chorusSend",         "Chorus send",       "Chr Snd",  12, { nrpn = { 1, 35 }, sysex = s_u16(152) }),
-  p("Amp", "amp.portamento.enabled", "Portamento on/off", "Porta",    65, { nrpn = { 3, 8 }, kind = "toggle", sysex = s_u8(166) }),
-  p("Amp", "amp.portamento.time",    "Portamento time",   "PrtTime",   9, { nrpn = { 3, 7 }, sysex = s_u8(168) }),
+  p("Amp", "amp.portamento.enabled", "Portamento on/off", "Porta",    65, { nrpn = { 3, 7 }, kind = "toggle", sysex = s_u8(166) }),
+  p("Amp", "amp.portamento.time",    "Portamento time",   "PrtTime",   9, { nrpn = { 3, 6 }, sysex = s_u8(168) }),
 
-  -- Track FX (B.7)
-  p("FX", "fx.bitReduction",        "Bit reduction", "BitRed", 54, { sysex = s_u8(170) }),
-  p("FX", "fx.sampleRateReduction", "SRR",           "SRR",    55, { sysex = s_u8(172) }),
-  p("FX", "fx.srrRouting",          "SRR routing",   "SRR Rte",56, { kind = "enum", values = SRR_ROUTING_VALUES, sysex = s_u8(174) }),
-  p("FX", "fx.overdrive",           "Overdrive",     "Ovdrv",  57, { sysex = s_u8(176) }),
+  -- Track FX (B.7). NRPN addresses observed on the hardware.
+  p("FX", "fx.bitReduction",        "Bit reduction", "BitRed", 54, { nrpn = { 1, 11 }, sysex = s_u8(170) }),
+  p("FX", "fx.sampleRateReduction", "SRR",           "SRR",    55, { nrpn = { 1, 12 }, sysex = s_u8(172) }),
+  p("FX", "fx.srrRouting",          "SRR routing",   "SRR Rte",56, { nrpn = { 1, 13 }, kind = "enum", values = SRR_ROUTING_VALUES, sysex = s_u8(174) }),
+  p("FX", "fx.overdrive",           "Overdrive",     "Ovdrv",  57, { nrpn = { 1, 14 }, sysex = s_u8(176) }),
 
-  -- LFO 1 (B.8)
-  p("LFO 1", "lfo1.speed",       "Speed",       "L1 Spd",  102, { display_offset = -64, sysex = s_u16(30) }),
-  p("LFO 1", "lfo1.multiplier",  "Multiplier",  "L1 Mul",  103, { kind = "enum", values = LFO_MULT_VALUES, sysex = s_u8(38) }),
-  p("LFO 1", "lfo1.fade",        "Fade",        "L1 Fad",  104, { display_offset = -64, sysex = s_u16(46) }),
-  p("LFO 1", "lfo1.destination", "Destination", "L1 Dst",  105, { kind = "enum", format_fn = format_lfo_dest, sysex = s_u8(54) }),
-  p("LFO 1", "lfo1.waveform",    "Waveform",    "L1 Wav",  106, { kind = "enum", values = LFO_WAVEFORM_VALUES, sysex = s_u8(62) }),
-  p("LFO 1", "lfo1.startPhase",  "Start phase", "L1 Phs",  107, { sysex = s_u16(70) }),
-  p("LFO 1", "lfo1.trigMode",    "Trig mode",   "L1 Trg",  108, { kind = "enum", values = LFO_TRIG_VALUES, sysex = s_u8(78) }),
-  p("LFO 1", "lfo1.depth",       "Depth",       "L1 Dep",  109, { display_offset = -64, sysex = s_u16(86) }),
+  -- LFO 1 (B.8). NRPN TX verified for Speed and Depth across all three LFOs.
+  p("LFO 1", "lfo1.speed",       "Speed",       "L1 Spd",  102, { cc_lsb = 58, nrpn = { 1, 42 }, nrpn_tx_steps = 128, display_offset = -64, sysex = s_u16(30) }),
+  p("LFO 1", "lfo1.multiplier",  "Multiplier",  "L1 Mul",  103, { nrpn = { 1, 43 }, kind = "enum", values = LFO_MULT_VALUES, sysex = s_u8(38) }),
+  p("LFO 1", "lfo1.fade",        "Fade",        "L1 Fad",  104, { nrpn = { 1, 44 }, display_offset = -64, sysex = s_u16(46) }),
+  p("LFO 1", "lfo1.destination", "Destination", "L1 Dst",  105, { nrpn = { 1, 45 }, kind = "enum", format_fn = format_lfo_dest, sysex = s_u8(54) }),
+  p("LFO 1", "lfo1.waveform",    "Waveform",    "L1 Wav",  106, { nrpn = { 1, 46 }, kind = "enum", values = LFO_WAVEFORM_VALUES, sysex = s_u8(62) }),
+  p("LFO 1", "lfo1.startPhase",  "Start phase", "L1 Phs",  107, { nrpn = { 1, 47 }, sysex = s_u16(70) }),
+  p("LFO 1", "lfo1.trigMode",    "Trig mode",   "L1 Trg",  108, { nrpn = { 1, 48 }, kind = "enum", values = LFO_TRIG_VALUES, sysex = s_u8(78) }),
+  p("LFO 1", "lfo1.depth",       "Depth",       "L1 Dep",  109, { cc_lsb = 59, nrpn = { 1, 49 }, nrpn_tx_steps = 128, display_offset = -64, sysex = s_u16(86) }),
 
   -- LFO 2 (B.8)
-  p("LFO 2", "lfo2.speed",       "Speed",       "L2 Spd",  112, { display_offset = -64, sysex = s_u16(32) }),
-  p("LFO 2", "lfo2.multiplier",  "Multiplier",  "L2 Mul",  113, { kind = "enum", values = LFO_MULT_VALUES, sysex = s_u16(40) }),
-  p("LFO 2", "lfo2.fade",        "Fade",        "L2 Fad",  114, { display_offset = -64, sysex = s_u16(48) }),
-  p("LFO 2", "lfo2.destination", "Destination", "L2 Dst",  115, { kind = "enum", format_fn = format_lfo_dest, sysex = s_u8(56) }),
-  p("LFO 2", "lfo2.waveform",    "Waveform",    "L2 Wav",  116, { kind = "enum", values = LFO_WAVEFORM_VALUES, sysex = s_u8(64) }),
-  p("LFO 2", "lfo2.startPhase",  "Start phase", "L2 Phs",  117, { sysex = s_u16(72) }),
-  p("LFO 2", "lfo2.trigMode",    "Trig mode",   "L2 Trg",  118, { kind = "enum", values = LFO_TRIG_VALUES, sysex = s_u8(80) }),
-  p("LFO 2", "lfo2.depth",       "Depth",       "L2 Dep",  119, { display_offset = -64, sysex = s_u16(88) }),
+  p("LFO 2", "lfo2.speed",       "Speed",       "L2 Spd",  112, { cc_lsb = 60, nrpn = { 1, 50 }, nrpn_tx_steps = 128, display_offset = -64, sysex = s_u16(32) }),
+  p("LFO 2", "lfo2.multiplier",  "Multiplier",  "L2 Mul",  113, { nrpn = { 1, 51 }, kind = "enum", values = LFO_MULT_VALUES, sysex = s_u16(40) }),
+  p("LFO 2", "lfo2.fade",        "Fade",        "L2 Fad",  114, { nrpn = { 1, 52 }, display_offset = -64, sysex = s_u16(48) }),
+  p("LFO 2", "lfo2.destination", "Destination", "L2 Dst",  115, { nrpn = { 1, 53 }, kind = "enum", format_fn = format_lfo_dest, sysex = s_u8(56) }),
+  p("LFO 2", "lfo2.waveform",    "Waveform",    "L2 Wav",  116, { nrpn = { 1, 54 }, kind = "enum", values = LFO_WAVEFORM_VALUES, sysex = s_u8(64) }),
+  p("LFO 2", "lfo2.startPhase",  "Start phase", "L2 Phs",  117, { nrpn = { 1, 55 }, sysex = s_u16(72) }),
+  p("LFO 2", "lfo2.trigMode",    "Trig mode",   "L2 Trg",  118, { nrpn = { 1, 56 }, kind = "enum", values = LFO_TRIG_VALUES, sysex = s_u8(80) }),
+  -- Verified on DT2: Data Entry 64/0 = 0.00 and 64/64 = +0.50.
+  p("LFO 2", "lfo2.depth",       "Depth",       "L2 Dep",  119, { cc_lsb = 61, nrpn = { 1, 57 }, nrpn_tx_steps = 128, display_offset = -64, sysex = s_u16(88) }),
 
   -- LFO 3 (B.8)
-  p("LFO 3", "lfo3.speed",       "Speed",       "L3 Spd",   78, { display_offset = -64, sysex = s_u16(34) }),
-  p("LFO 3", "lfo3.multiplier",  "Multiplier",  "L3 Mul",   52, { kind = "enum", values = LFO_MULT_VALUES, sysex = s_u8(42) }),
-  p("LFO 3", "lfo3.fade",        "Fade",        "L3 Fad",   53, { display_offset = -64, sysex = s_u16(50) }),
-  p("LFO 3", "lfo3.destination", "Destination", "L3 Dst",   28, { kind = "enum", format_fn = format_lfo_dest, sysex = s_u8(58) }),
-  p("LFO 3", "lfo3.waveform",    "Waveform",    "L3 Wav",   29, { kind = "enum", values = LFO_WAVEFORM_VALUES, sysex = s_u8(66) }),
-  p("LFO 3", "lfo3.startPhase",  "Start phase", "L3 Phs",   30, { sysex = s_u16(74) }),
-  p("LFO 3", "lfo3.trigMode",    "Trig mode",   "L3 Trg",   31, { kind = "enum", values = LFO_TRIG_VALUES, sysex = s_u8(82) }),
-  p("LFO 3", "lfo3.depth",       "Depth",       "L3 Dep",   86, { display_offset = -64, sysex = s_u16(90) }),
+  p("LFO 3", "lfo3.speed",       "Speed",       "L3 Spd",   78, { cc_lsb = 62, nrpn = { 1, 58 }, nrpn_tx_steps = 128, display_offset = -64, sysex = s_u16(34) }),
+  p("LFO 3", "lfo3.multiplier",  "Multiplier",  "L3 Mul",   52, { nrpn = { 1, 59 }, kind = "enum", values = LFO_MULT_VALUES, sysex = s_u8(42) }),
+  p("LFO 3", "lfo3.fade",        "Fade",        "L3 Fad",   53, { nrpn = { 1, 60 }, display_offset = -64, sysex = s_u16(50) }),
+  p("LFO 3", "lfo3.destination", "Destination", "L3 Dst",   28, { nrpn = { 1, 61 }, kind = "enum", format_fn = format_lfo_dest, sysex = s_u8(58) }),
+  p("LFO 3", "lfo3.waveform",    "Waveform",    "L3 Wav",   29, { nrpn = { 1, 62 }, kind = "enum", values = LFO_WAVEFORM_VALUES, sysex = s_u8(66) }),
+  p("LFO 3", "lfo3.startPhase",  "Start phase", "L3 Phs",   30, { nrpn = { 1, 70 }, sysex = s_u16(74) }),
+  p("LFO 3", "lfo3.trigMode",    "Trig mode",   "L3 Trg",   31, { nrpn = { 1, 71 }, kind = "enum", values = LFO_TRIG_VALUES, sysex = s_u8(82) }),
+  p("LFO 3", "lfo3.depth",       "Depth",       "L3 Dep",   86, { cc_lsb = 63, nrpn = { 1, 72 }, nrpn_tx_steps = 128, display_offset = -64, sysex = s_u16(90) }),
 
   -- Trig (B.2)
-  p("Trig", "trigger.note",           "Note",           "Note",    3, { kind = "note", sysex = { scope = "pattern", offset = 1152, encoding = "u8", scale = 1 } }),
-  p("Trig", "trigger.velocity",       "Velocity",       "Vel",     4, { sysex = { scope = "pattern", offset = 1153, encoding = "u8", scale = 1 } }),
-  p("Trig", "trigger.length",         "Length",         "Len",     5, { sysex = { scope = "pattern", offset = 1154, encoding = "u8", scale = 1 } }),
+  p("Trig", "trigger.note",           "Note",           "Note",    3, { nrpn = { 3, 0 }, kind = "note", sysex = { scope = "pattern", offset = 1152, encoding = "u8", scale = 1 } }),
+  p("Trig", "trigger.velocity",       "Velocity",       "Vel",     4, { nrpn = { 3, 1 }, sysex = { scope = "pattern", offset = 1153, encoding = "u8", scale = 1 } }),
+  p("Trig", "trigger.length",         "Length",         "Len",     5, { nrpn = { 3, 2 }, sysex = { scope = "pattern", offset = 1154, encoding = "u8", scale = 1 } }),
   p("Trig", "trigger.filter.restart", "Filter trig",    "FltTrg", 13, { kind = "toggle", sysex = { scope = "pattern", offset = 1155, encoding = "bitfield", mask = 2, activeLow = true, scale = 1 } }),
   p("Trig", "trigger.lfo.restart",    "LFO restart",    "LfoTrg", 14, { kind = "toggle", sysex = { scope = "pattern", offset = 1155, encoding = "bitfield", mask = 4, activeLow = true, scale = 1 } }),
 
   -- Track (B.1)
-  -- Hardware note: DT2 manual lists NRPN 1/100 for Track Level, but DT2 ignores incoming NRPN 1/100 (CC 95 works).
-  p("Track", "track.level",       "Level",        "Level",  95,  { nrpn = { 1, 100 }, sysex = { scope = "kit", offset = 28, trackStride = 2, encoding = "u8", scale = 1 } }),
+  -- DT2 sends 1/110 for Track Level. Appendix B lists 1/100. Send via CC 95.
+  p("Track", "track.level",       "Level",        "Level",  95,  { nrpn = { 1, 110 }, alt_nrpn = { 1, 100 }, sysex = { scope = "kit", offset = 28, trackStride = 2, encoding = "u8", scale = 1 } }),
   p("Track", "track.mute",        "Global mute",  "GlbMut", 94,  { nrpn = { 1, 108 }, alt_nrpn = { 1, 101 }, kind = "toggle", sysex = { scope = "settings", offset = 12, encoding = "u16be_track_bit" } }),
   p("Track", "track.patternMute", "Pattern mute", "PatMut", 110, { nrpn = { 1, 109 }, kind = "toggle", sysex = { scope = "pattern", offset = 88756, encoding = "u16be_track_bit" } }),
 
   -- Global Send FX: Delay (B.9, on FX Control Channel)
-  p("Delay", "delay.time",       "Delay time",  "Dly Time", 21, { is_fx = true, sysex = k_u16(17824) }),
-  p("Delay", "delay.pingpong",   "Pingpong",    "Pingpong", 22, { is_fx = true, kind = "toggle", sysex = k_bit(17826, 1) }),
-  p("Delay", "delay.width",      "Width",       "Dly Wid",  23, { is_fx = true, display_offset = -64, sysex = k_u16(17828) }),
-  p("Delay", "delay.feedback",   "Feedback",    "Dly Fdbk", 24, { is_fx = true, sysex = k_u16(17830) }),
-  p("Delay", "delay.hpf",        "HP filter",   "Dly HPF",  25, { is_fx = true, sysex = k_u16(17832) }),
-  p("Delay", "delay.lpf",        "LP filter",   "Dly LPF",  26, { is_fx = true, sysex = k_u16(17834) }),
-  p("Delay", "delay.reverbSend", "Reverb send", "Dly->Rev", 27, { is_fx = true, sysex = k_u16(17836) }),
-  p("Delay", "delay.mix",        "Mix volume",  "Dly Mix",  28, { is_fx = true, sysex = k_u16(17838) }),
+  p("Delay", "delay.time",       "Delay time",  "Dly Time", 21, { nrpn = { 2, 0 }, is_fx = true, sysex = k_u16(17824) }),
+  p("Delay", "delay.pingpong",   "Pingpong",    "Pingpong", 22, { nrpn = { 2, 1 }, is_fx = true, kind = "toggle", sysex = k_bit(17826, 1) }),
+  p("Delay", "delay.width",      "Width",       "Dly Wid",  23, { nrpn = { 2, 2 }, is_fx = true, display_offset = -64, sysex = k_u16(17828) }),
+  p("Delay", "delay.feedback",   "Feedback",    "Dly Fdbk", 24, { nrpn = { 2, 3 }, is_fx = true, sysex = k_u16(17830) }),
+  p("Delay", "delay.hpf",        "HP filter",   "Dly HPF",  25, { nrpn = { 2, 4 }, is_fx = true, sysex = k_u16(17832) }),
+  p("Delay", "delay.lpf",        "LP filter",   "Dly LPF",  26, { nrpn = { 2, 5 }, is_fx = true, sysex = k_u16(17834) }),
+  p("Delay", "delay.reverbSend", "Reverb send", "Dly->Rev", 27, { nrpn = { 2, 6 }, is_fx = true, sysex = k_u16(17836) }),
+  p("Delay", "delay.mix",        "Mix volume",  "Dly Mix",  28, { nrpn = { 2, 7 }, is_fx = true, sysex = k_u16(17838) }),
 
   -- Global Send FX: Reverb (B.9, on FX Control Channel)
-  p("Reverb", "reverb.predelay",  "Predelay",     "Rev Pre",  29, { is_fx = true, sysex = k_u16(17842) }),
-  p("Reverb", "reverb.decay",     "Decay time",   "Rev Dec",  30, { is_fx = true, sysex = k_u16(17844) }),
-  p("Reverb", "reverb.shelfFreq", "Shelf freq",   "Rev ShF",  31, { is_fx = true, sysex = k_u16(17846) }),
-  p("Reverb", "reverb.shelfGain", "Shelf gain",   "Rev ShG",  89, { is_fx = true, display_offset = -64, sysex = k_u16(17848) }),
-  p("Reverb", "reverb.hpf",       "HP filter",    "Rev HPF",  90, { is_fx = true, sysex = k_u16(17850) }),
-  p("Reverb", "reverb.lpf",       "LP filter",    "Rev LPF",  91, { is_fx = true, sysex = k_u16(17852) }),
-  p("Reverb", "reverb.mix",       "Mix volume",   "Rev Mix",  92, { is_fx = true, sysex = k_u16(17854) }),
+  p("Reverb", "reverb.predelay",  "Predelay",     "Rev Pre",  29, { nrpn = { 2, 8 }, is_fx = true, sysex = k_u16(17842) }),
+  p("Reverb", "reverb.decay",     "Decay time",   "Rev Dec",  30, { nrpn = { 2, 9 }, is_fx = true, sysex = k_u16(17844) }),
+  p("Reverb", "reverb.shelfFreq", "Shelf freq",   "Rev ShF",  31, { nrpn = { 2, 10 }, is_fx = true, sysex = k_u16(17846) }),
+  p("Reverb", "reverb.shelfGain", "Shelf gain",   "Rev ShG",  89, { nrpn = { 2, 11 }, is_fx = true, display_offset = -64, sysex = k_u16(17848) }),
+  p("Reverb", "reverb.hpf",       "HP filter",    "Rev HPF",  90, { nrpn = { 2, 12 }, is_fx = true, sysex = k_u16(17850) }),
+  p("Reverb", "reverb.lpf",       "LP filter",    "Rev LPF",  91, { nrpn = { 2, 13 }, is_fx = true, sysex = k_u16(17852) }),
+  p("Reverb", "reverb.mix",       "Mix volume",   "Rev Mix",  92, { nrpn = { 2, 15 }, is_fx = true, sysex = k_u16(17854) }),
 
   -- Global Send FX: Chorus (B.9, on FX Control Channel)
-  p("Chorus", "chorus.depth",      "Depth",       "Chr Dep",  16, { is_fx = true, sysex = k_u16(17810) }),
-  p("Chorus", "chorus.speed",      "Speed",       "Chr Spd",   9, { is_fx = true, sysex = k_u16(17812) }),
-  p("Chorus", "chorus.hpf",        "HP filter",   "Chr HPF",  70, { is_fx = true, sysex = k_u16(17814) }),
-  p("Chorus", "chorus.width",      "Width",       "Chr Wid",  71, { is_fx = true, sysex = k_u16(17816) }),
-  p("Chorus", "chorus.delaySend",  "Delay send",  "Chr->Dly", 12, { is_fx = true, sysex = k_u16(17818) }),
-  p("Chorus", "chorus.reverbSend", "Reverb send", "Chr->Rev", 13, { is_fx = true, sysex = k_u16(17820) }),
-  p("Chorus", "chorus.mix",        "Mix volume",  "Chr Mix",  14, { is_fx = true, sysex = k_u16(17822) }),
+  p("Chorus", "chorus.depth",      "Depth",       "Chr Dep",  16, { nrpn = { 2, 41 }, is_fx = true, sysex = k_u16(17810) }),
+  p("Chorus", "chorus.speed",      "Speed",       "Chr Spd",   9, { nrpn = { 2, 42 }, is_fx = true, sysex = k_u16(17812) }),
+  p("Chorus", "chorus.hpf",        "HP filter",   "Chr HPF",  70, { nrpn = { 2, 43 }, is_fx = true, sysex = k_u16(17814) }),
+  p("Chorus", "chorus.width",      "Width",       "Chr Wid",  71, { nrpn = { 2, 44 }, is_fx = true, sysex = k_u16(17816) }),
+  p("Chorus", "chorus.delaySend",  "Delay send",  "Chr->Dly", 12, { nrpn = { 2, 45 }, is_fx = true, sysex = k_u16(17818) }),
+  p("Chorus", "chorus.reverbSend", "Reverb send", "Chr->Rev", 13, { nrpn = { 2, 46 }, is_fx = true, sysex = k_u16(17820) }),
+  p("Chorus", "chorus.mix",        "Mix volume",  "Chr Mix",  14, { nrpn = { 2, 47 }, is_fx = true, sysex = k_u16(17822) }),
 
   -- Global Mixer: Compressor, External In, Master Overdrive (B.10 & Misc, on FX Control Channel)
-  p("Mixer", "comp.threshold",    "Comp thresh",   "Cmp Thr",  111, { is_fx = true, sysex = k_u16(17882) }),
-  p("Mixer", "comp.attack",       "Comp attack",   "Cmp Atk",  112, { is_fx = true, sysex = k_u16(17884) }),
-  p("Mixer", "comp.release",      "Comp release",  "Cmp Rel",  113, { is_fx = true, sysex = k_u16(17886) }),
-  p("Mixer", "comp.makeup",       "Comp makeup",   "Cmp Gain", 114, { is_fx = true, sysex = k_u16(17888) }),
-  p("Mixer", "comp.ratio",        "Comp ratio",    "Cmp Rat",  115, { is_fx = true, kind = "enum", values = COMP_RATIO_VALUES, sysex = k_u8(17890) }),
-  p("Mixer", "comp.scSource",     "SC source",     "SC Src",   116, { is_fx = true, kind = "enum", format_fn = format_comp_sc_source, sysex = k_u8(17892) }),
-  p("Mixer", "comp.scFilter",     "SC filter",     "SC Flt",   117, { is_fx = true, display_offset = -64, sysex = k_u16(17894) }),
-  p("Mixer", "comp.mix",          "Comp mix",      "Cmp Mix",  118, { is_fx = true, sysex = k_u16(17896) }),
-  p("Mixer", "comp.patternVol",   "Pattern vol",   "Pat Vol",  119, { is_fx = true, sysex = k_u16(17898) }),
-  p("Mixer", "ext.dualMono",      "Ext dual mono", "DualMono",  82, { is_fx = true, kind = "toggle", sysex = k_bit(17878, 1) }),
-  p("Mixer", "ext.inL_level",     "Ext L/LR lvl",  "InL Lvl",   72, { is_fx = true, sysex = k_u16(17858) }),
-  p("Mixer", "ext.inL_pan",       "Ext L/LR pan",  "InL Pan",   74, { is_fx = true, display_offset = -64, display_style = "pan", sysex = k_u16(17862) }),
-  p("Mixer", "ext.inR_level",     "Ext R lvl",     "InR Lvl",   73, { is_fx = true, sysex = k_u16(17860) }),
-  p("Mixer", "ext.inR_pan",       "Ext R pan",     "InR Pan",   75, { is_fx = true, display_offset = -64, display_style = "pan", sysex = k_u16(17864) }),
-  p("Mixer", "master.overdrive",  "Master ovdrv",  "Mst Ovd",   17, { is_fx = true, sysex = k_u16(17880) }),
+  p("Mixer", "comp.threshold",    "Comp thresh",   "Cmp Thr",  111, { nrpn = { 2, 16 }, is_fx = true, sysex = k_u16(17882) }),
+  p("Mixer", "comp.attack",       "Comp attack",   "Cmp Atk",  112, { nrpn = { 2, 17 }, is_fx = true, sysex = k_u16(17884) }),
+  p("Mixer", "comp.release",      "Comp release",  "Cmp Rel",  113, { nrpn = { 2, 18 }, is_fx = true, sysex = k_u16(17886) }),
+  p("Mixer", "comp.makeup",       "Comp makeup",   "Cmp Gain", 114, { nrpn = { 2, 19 }, is_fx = true, sysex = k_u16(17888) }),
+  p("Mixer", "comp.ratio",        "Comp ratio",    "Cmp Rat",  115, { nrpn = { 2, 20 }, is_fx = true, kind = "enum", values = COMP_RATIO_VALUES, sysex = k_u8(17890) }),
+  p("Mixer", "comp.scSource",     "SC source",     "SC Src",   116, { nrpn = { 2, 21 }, is_fx = true, kind = "enum", format_fn = format_comp_sc_source, sysex = k_u8(17892) }),
+  p("Mixer", "comp.scFilter",     "SC filter",     "SC Flt",   117, { nrpn = { 2, 22 }, is_fx = true, display_offset = -64, sysex = k_u16(17894) }),
+  p("Mixer", "comp.mix",          "Comp mix",      "Cmp Mix",  118, { nrpn = { 2, 23 }, is_fx = true, sysex = k_u16(17896) }),
+  -- Pattern Volume shares CC 119 with LFO 2 Depth. Select the Mixer target
+  -- manually when the device emits CC 119 for Pattern Volume on a track channel.
+  p("Mixer", "comp.patternVol",   "Pattern vol",   "Pat Vol",  119, { nrpn = { 2, 24 }, is_fx = true, sysex = k_u16(17898) }),
+  p("Mixer", "ext.dualMono",      "Ext dual mono", "DualMono",  82, { nrpn = { 2, 40 }, is_fx = true, kind = "toggle", sysex = k_bit(17878, 1) }),
+  p("Mixer", "ext.inL_level",     "Ext L/LR lvl",  "InL Lvl",   72, { nrpn = { 2, 30 }, is_fx = true, sysex = k_u16(17858) }),
+  p("Mixer", "ext.inL_pan",       "Ext L/LR pan",  "InL Pan",   74, { nrpn = { 2, 32 }, is_fx = true, display_offset = -64, display_style = "pan", sysex = k_u16(17862) }),
+  p("Mixer", "ext.inR_level",     "Ext R lvl",     "InR Lvl",   73, { nrpn = { 2, 31 }, is_fx = true, sysex = k_u16(17860) }),
+  p("Mixer", "ext.inR_pan",       "Ext R pan",     "InR Pan",   75, { nrpn = { 2, 33 }, is_fx = true, display_offset = -64, display_style = "pan", sysex = k_u16(17864) }),
+  p("Mixer", "master.overdrive",  "Master ovdrv",  "Mst Ovd",   17, { nrpn = { 2, 50 }, is_fx = true, sysex = k_u16(17880) }),
 }
 
 M.BY_ID = {}
@@ -512,26 +523,31 @@ local function clamp_int(v, lo, hi)
   return math.floor(v + 0.5)
 end
 
--- Returns the valid integer domain [min, max] for a DT2 or SYS parameter spec.
-function M.domain(param)
+-- Returns the CC domain by default, or its full high-resolution span.
+function M.domain(param, precise)
   if not param then return 0, 127 end
   local lo = tonumber(param.min) or 0
   local hi = tonumber(param.max) or 127
   if lo > hi then lo, hi = hi, lo end
+  if precise and param.nrpn_tx_steps then hi = hi + 1 - 1 / param.nrpn_tx_steps end
   return lo, hi
 end
 
-function M.clamp_value(param, val)
+function M.clamp_value(param, val, precise)
   if val == nil then return nil end
-  local lo, hi = M.domain(param)
-  return clamp_int(tonumber(val) or lo, lo, hi)
+  local lo, hi = M.domain(param, precise)
+  local v = tonumber(val) or lo
+  if precise and param and param.nrpn_tx_steps then
+    return math.max(lo, math.min(hi, v))
+  end
+  return clamp_int(v, lo, hi)
 end
 
 function M.normalize(param, val)
   if val == nil then return 0 end
   local lo, hi = M.domain(param)
   if hi <= lo then return 0 end
-  local clamped = clamp_int(tonumber(val) or lo, lo, hi)
+  local clamped = math.min(hi, M.clamp_value(param, val, true))
   return (clamped - lo) / (hi - lo)
 end
 
@@ -567,8 +583,13 @@ end
 
 local function format_core(param, raw_val, full)
   if raw_val == nil then return "--" end
-  local v = M.clamp_value(param, raw_val)
+  local v = M.clamp_value(param, raw_val, true)
   if not param then return tostring(v) end
+  if param.nrpn_tx_steps and v % 1 ~= 0 then
+    local offset = param.display_offset or 0
+    return string.format(offset ~= 0 and "%+.2f" or "%.2f", v + offset)
+  end
+  v = math.floor(v)
   if M.is_discrete_list(param) then
     local lo = M.domain(param)
     local entry = param.values[(v - lo) + 1]

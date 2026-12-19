@@ -64,6 +64,8 @@ local STNG_SYNC_MODES = { "smart", "active", "full" }
 local STNG_STARTUP_MODES = { "needed", "always", "off" }
 local STNG_REL_FALLBACKS = { "center", "wait" }
 local STNG_POLL_MODES = { "off", "1/4", "1/8", "1/16" }
+local STNG_DT2_SEND_MODES = { "cc", "hybrid" }
+local STNG_COL_COUNT = 6
 
 local function clamp_int(v, lo, hi)
   if v < lo then return lo end
@@ -265,7 +267,7 @@ function M.new(opts)
     settings_overlay = false,
     stng_tab = 1, -- 1=Diagnostics, 2=Configuration
     stng_diag_idx = 1,
-    stng_col = clamp_int(init_ui.stng_col or 1, 1, 5),
+    stng_col = clamp_int(init_ui.stng_col or 1, 1, STNG_COL_COUNT),
     page_accum = 0,
     page_accum_at = 0,
 
@@ -289,6 +291,7 @@ function M.new(opts)
     ctrl_dst_idx = math.max(1, init_ui.ctrl_dst_idx or 1),
     ctrl_param = clamp_int(init_ui.ctrl_param or 1, 1, 10), -- 1..4 top quad, 5 top hub, 6..9 bot quad, 10 bot hub
     ctrl_learn_side = nil,
+    ctrl_nudge_step = 1,
 
     -- FDBK (Depth 0 list + Depth 1 2-section SRC | TGT X/Y +NEW double-quad detail)
     fdbk_depth = clamp_int(init_ui.fdbk_depth or 0, 0, 1),
@@ -1171,6 +1174,24 @@ function Model:ctrl_start_bulk_watch()
   self.on_change()
 end
 
+local function is_nudge_target(t, src)
+  return t and (t.mode or src.mode) == "nudge"
+end
+
+local function nudge_list_domain(dt2, t)
+  if t.track == "sys" then return 1, 4 end
+  local p = dt2.BY_ID[t.parameter_id]
+  return dt2.domain(p, p and p.nrpn_tx_steps ~= nil)
+end
+
+local function note_thru_flag(src, gate)
+  if gate then
+    if src.gate_type == "note" and tonumber(src.gate_port or src.port) ~= 1 then return "gate_note_thru" end
+  elseif src.type == "note" and tonumber(src.port) ~= 1 then
+    return "note_thru"
+  end
+end
+
 function Model:build_ctrl_footer(m, tab, dst_idx, param, learn_side, cells)
   local r = self.router
   local src = m.source or {}
@@ -1200,6 +1221,11 @@ function Model:build_ctrl_footer(m, tab, dst_idx, param, learn_side, cells)
       end
       return { kind = "hub", title = "LEARN DT2", sub = "K3: TURN DT2" }
     else
+      if is_nudge_target(t, src) then
+        return { kind = "hub", title = t.nudge_values and "NUDGE LIST" or "NUDGE RANGE",
+          sub = self.mc.has_gate(src) and (t.attr_return and "E3:BACK" or "E3:STAY")
+            or (t.nudge_values and "K3: USE RANGE" or "K3: USE LIST") }
+      end
       local is_rel_s = self.mc.is_relative_src(src)
       local mid = t and (t.mode or src.mode or "absolute") or "absolute"
       local can_rel = (not src_empty) and (not is_meta) and (not is_rel_s) and (mid ~= "nudge")
@@ -1224,6 +1250,20 @@ function Model:build_ctrl_footer(m, tab, dst_idx, param, learn_side, cells)
       return { kind = "info", title = "WATCH ONLY", sub = "K3:SET CC" }
     end
     return { kind = "info", title = cell.key .. ": " .. tostring(cell.val), sub = "READ ONLY" }
+  end
+
+  local thru_flag = param == 4 and (tab == 1 or tab == 2) and note_thru_flag(src, tab == 2)
+  if thru_flag then
+    return { kind = "info", title = "NOTE " .. tostring(tab == 2 and src.gate_number or src.number),
+      sub = src[thru_flag] and "K3: THRU OFF" or "K3: THRU ON" }
+  end
+  if tab == 4 and is_nudge_target(t, src) and t.nudge_values then
+    if param == 2 then
+      return { kind = "info", title = "EDIT STEP " .. cell.val, sub = "E3: SELECT STEP" }
+    elseif param == 3 then
+      return { kind = "info", title = "STEP VALUE " .. tostring(cell.val), sub = t.track == "sys" and "" or "K3: VALUE PICKER" }
+    end
+    return { kind = "info", title = cell.key .. " " .. tostring(cell.val), sub = "E3: EDIT" }
   end
 
   if tab == 1 then
@@ -1370,8 +1410,9 @@ function Model:build_ctrl_footer(m, tab, dst_idx, param, learn_side, cells)
         return { kind = "options", title = "ENCODER SCALE", items = catalog.ENC_SCALE_LABELS, cursor = idx }
       end
       local max_s = math.max(1, math.min(64, pmax - pmin))
-      local cur_s = (t.invert and -1 or 1) * clamp_int(tonumber(t.nudge_step) or 1, 1, max_s)
-      return { kind = "slider", title = "NUDGE STEP", value_text = format_offset_short(cur_s), min_text = "-" .. max_s, max_text = "+" .. max_s, norm = (cur_s + max_s) / (max_s * 2), center_norm = 0.5 }
+      local cur_s = clamp_int(tonumber(t.nudge_step) or 1, 1, max_s)
+      return { kind = "slider", title = "NUDGE STEP", value_text = tostring(cur_s), min_text = "1",
+        max_text = tostring(max_s), norm = (cur_s - 1) / math.max(1, max_s - 1) }
     end
   end
 
@@ -1503,8 +1544,10 @@ function Model:ctrl_context()
           dst_cells[5] = { key = "SLOT", val = meta.SELECT_SLOT_SHORT[tonumber(t.meta_arg) or 1] or "S1" }
         elseif mode_id == "nudge" then
           local step_v = clamp_int(tonumber(t.nudge_step) or 1, 1, 3)
-          dst_cells[5] = { key = "STEP", val = (t.invert and "-" or "+") .. tostring(step_v) }
-          dst_cells[6] = { key = "CYCL", val = (t.nudge_cycle == true) and "ON" or "OFF" }
+          dst_cells[5] = { key = "MIN", val = "S" .. (t.min or 1) }
+          dst_cells[6] = { key = "MAX", val = "S" .. (t.max or 4) }
+          dst_cells[7] = { key = "STEP", val = tostring(step_v) }
+          dst_cells[8] = { key = "CYCL", val = (t.nudge_cycle == true) and "ON" or "OFF" }
         elseif mode_id == "absolute" then
           dst_cells[5] = { key = "INV", val = (t.invert == true) and "YES" or "NO" }
         end
@@ -1606,10 +1649,9 @@ function Model:ctrl_context()
       elseif mode_id == "nudge" then
         local max_step = math.max(1, math.min(64, pmax - pmin))
         local step_v = clamp_int(tonumber(t.nudge_step) or 1, 1, max_step)
-        local step_str = (t.invert and "-" or "+") .. tostring(step_v)
         dst_cells[5] = { key = "MIN",  val = min_s }
         dst_cells[6] = { key = "MAX",  val = max_s }
-        dst_cells[7] = { key = "STEP", val = step_str }
+        dst_cells[7] = { key = "STEP", val = tostring(step_v) }
         dst_cells[8] = { key = "CYCL", val = (t.nudge_cycle == true) and "ON" or "OFF" }
       elseif mode_id == "glide" or mode_id == "attractor" then
         local ab = tonumber(t.attr_beats) or 8
@@ -1648,6 +1690,16 @@ function Model:ctrl_context()
     end
   end
 
+  if is_nudge_target(t, src) and t.nudge_values then
+    local step = clamp_int(st.ctrl_nudge_step, 1, #t.nudge_values)
+    local value = t.nudge_values[step]
+    local label = (t.track == "sys") and ("S" .. value) or self.dt2.format_short(self.dt2.BY_ID[t.parameter_id], value)
+    dst_cells[5] = { key = "LEN", val = tostring(#t.nudge_values) }
+    dst_cells[6] = { key = "STEP", val = tostring(step) }
+    dst_cells[7] = { key = "VAL", val = label }
+    dst_cells[8] = { key = "CYCL", val = (t.nudge_cycle == true) and "ON" or "OFF" }
+    curve_info = nil
+  end
   local shp_cells = { dst_cells[5], dst_cells[6], dst_cells[7], dst_cells[8] }
   local top_cells = (tab == 1) and src_cells or { dst_cells[1], dst_cells[2], dst_cells[3], dst_cells[4] }
   local bot_cells = (tab == 1) and gate_cells or shp_cells
@@ -1659,6 +1711,7 @@ function Model:ctrl_context()
   local footer = (tab == 3)
     and { kind = "hub", title = "NEW TARGET", sub = "K3: ADD" }
     or self:build_ctrl_footer(m, sub_tab, dst_idx, sub_param, learn_side, active_cells)
+  local note_flag = tab == 1 and (param_idx == 4 or param_idx == 9) and note_thru_flag(src, param_idx == 9)
 
   return {
     depth = st.ctrl_depth or 0,
@@ -1681,6 +1734,11 @@ function Model:ctrl_context()
     draft_is_new = (is_draft and self.ctrl_draft_is_new) == true,
     tab = tab,
     dst_idx = dst_idx,
+    nudge = tab == 2 and is_nudge_target(t, src) or false,
+    nudge_list = tab == 2 and is_nudge_target(t, src) and t.nudge_values ~= nil or false,
+    nudge_release = tab == 2 and is_nudge_target(t, src) and self.mc.has_gate(src)
+      and (t.attr_return and "BACK" or "STAY") or nil,
+    note_thru_focus = note_flag and (src[note_flag] and "ON" or "OFF") or nil,
     dst_count = dst_count,
     param = param_idx,
     header_target = header_target,
@@ -1784,12 +1842,46 @@ function Model:ctrl_valid_params(ctx)
         any_shp = true
       end
     end
-    if any_shp and ctx.curve_info and ctx.curve_info.can_range_rel then
+    local t = ctx.mapping and ctx.mapping.targets[ctx.dst_idx]
+    if any_shp and (is_nudge_target(t, ctx.mapping.source) or (ctx.curve_info and ctx.curve_info.can_range_rel)) then
       out[#out + 1] = 10
     end
   end
   if #out == 0 then out[1] = 1 end
   return out
+end
+
+function Model:ctrl_toggle_note_thru(ctx)
+  local src = ctx.mapping and ctx.mapping.source
+  if ctx.tab ~= 1 or not src then return false end
+  local flag = (ctx.param == 4 or ctx.param == 9) and note_thru_flag(src, ctx.param == 9)
+  if not flag then return false end
+  local m = self:ensure_ctrl_draft()
+  if not m then return false end
+  m.source[flag] = not m.source[flag]
+  self:show_toast(m.source[flag] and "NOTE THRU ON" or "NOTE THRU OFF")
+  return true
+end
+
+function Model:ctrl_toggle_nudge_list(ctx)
+  local m = ctx.mapping
+  local t = m and m.targets[ctx.dst_idx]
+  if not t or not is_nudge_target(t, m.source) then return false end
+  m = self:ensure_ctrl_draft()
+  if not m then return false end
+  t = m.targets[ctx.dst_idx]
+  if t.nudge_values then
+    local lo, hi = nudge_list_domain(self.dt2, t)
+    t.min, t.max = t.min or lo, t.max or math.floor(hi)
+    t.nudge_values = nil
+  else
+    local lo = nudge_list_domain(self.dt2, t)
+    t.nudge_values = { lo }
+    t.range_rel = false
+  end
+  self.state.ctrl_nudge_step = 1
+  self:show_toast(t.nudge_values and "NUDGE LIST" or "NUDGE RANGE")
+  return true
 end
 
 function Model:ctrl_toggle_range_rel()
@@ -1997,6 +2089,7 @@ function Model:ctrl_dup_track_next()
       enc_scale = t.enc_scale,
       nudge_step = t.nudge_step,
       nudge_cycle = t.nudge_cycle,
+      nudge_values = t.nudge_values,
       attr_beats = t.attr_beats,
       attr_return = t.attr_return,
       mom = t.mom,
@@ -2023,11 +2116,13 @@ function Model:ctrl_dup_track_next()
       channel = src.channel,
       number = new_num,
       mode = src.mode,
+      note_thru = src.note_thru,
       gate_type = src.gate_type,
       gate_port = src.gate_port,
       gate_channel = src.gate_channel,
       gate_number = src.gate_number,
       gate_timeout_ms = src.gate_timeout_ms,
+      gate_note_thru = src.gate_note_thru,
     },
     targets = new_targets,
     enabled = m.enabled,
@@ -2132,6 +2227,15 @@ function Model:ctrl_edit_value(d, mod)
   local ctx0 = self:ctrl_context()
   if ctx0.tab == 3 or ctx0.param == 5 then return end
   if ctx0.tab == 1 and ctx0.watch_screen then return end
+  if ctx0.nudge and ctx0.param == 10 and not ctx0.nudge_release then return end
+  if ctx0.nudge_list and ctx0.param == 7 then
+    local values = ctx0.mapping.targets[ctx0.dst_idx].nudge_values
+    local step = clamp_int(self.state.ctrl_nudge_step, 1, #values)
+    self.state.ctrl_nudge_step = clamp_int(step + d, 1, #values)
+    self:clear_edit_overlay()
+    self.on_change()
+    return
+  end
   if ctx0.param ~= 10 then
     self:capture_edit_overlay_undo("ctrl")
   end
@@ -2146,13 +2250,42 @@ function Model:ctrl_edit_value(d, mod)
   end
   if ctx.param == 5 then return end
   if ctx.param == 10 then
-    if ctx.tab == 2 then self:ctrl_toggle_range_rel() end
+    if ctx.nudge_release then
+      local target = m.targets[ctx.dst_idx]
+      local next_r, idx = catalog.step_clamped(catalog.ATTR_REL_OPTS, target.attr_return == true, d)
+      target.attr_return = next_r
+      self:show_list_overlay("RELEASE", catalog.ATTR_REL_LABELS, idx)
+    elseif ctx.tab == 2 and not ctx.nudge then
+      self:ctrl_toggle_range_rel()
+    end
     return
   end
 
   local sub_tab = (ctx.tab == 1) and ((ctx.param >= 6) and 2 or 1) or ((ctx.param >= 6) and 4 or 3)
   local p = (ctx.param >= 6) and (ctx.param - 5) or ctx.param
   local tab = sub_tab
+
+  local nudge_target = tab == 4 and m.targets[ctx.dst_idx]
+  if nudge_target and is_nudge_target(nudge_target, m.source) and nudge_target.nudge_values then
+    local values = nudge_target.nudge_values
+    local step = clamp_int(self.state.ctrl_nudge_step, 1, #values)
+    if p == 1 then
+      local length = math.max(1, #values + d)
+      local fill = values[#values]
+      for i = #values, length + 1, -1 do values[i] = nil end
+      for i = #values + 1, length do values[i] = fill end
+      self.state.ctrl_nudge_step = math.min(step, length)
+    elseif p == 3 then
+      local lo, hi = nudge_list_domain(self.dt2, nudge_target)
+      local spec = self.dt2.BY_ID[nudge_target.parameter_id]
+      local precision = mod and spec and spec.nrpn_tx_steps or 1
+      values[step] = self.mc.clamp(values[step] + d / precision, lo, hi)
+    elseif p == 4 then
+      nudge_target.nudge_cycle = d > 0
+    end
+    self.on_change()
+    return
+  end
 
   if tab == 1 then
     -- SRC Quad: 1=PRT, 2=TYPE, 3=CH, 4=VAL
@@ -2376,19 +2509,21 @@ function Model:ctrl_edit_meta_target(m, t, p, d)
       t.meta_arg = nxt
       m.name = r:build_mapping_name(m.targets)
       self:show_list_overlay("SLOT", meta.SELECT_SLOT_LABELS, idx)
-    elseif mode_id == "nudge" and p == 5 then
-      local cur_s = (t.invert and -1 or 1) * clamp_int(tonumber(t.nudge_step) or 1, 1, 3)
-      local nxt = cur_s + d
-      if cur_s < 0 and nxt >= 0 then nxt = nxt + 1 elseif cur_s > 0 and nxt <= 0 then nxt = nxt - 1 end
-      nxt = clamp_int(nxt, -3, 3)
-      if nxt == 0 then nxt = (d >= 0) and 1 or -1 end
-      t.invert = (nxt < 0)
-      t.nudge_step = math.abs(nxt)
-      self:show_slider_overlay("STEP", nxt, -3, 3)
-    elseif mode_id == "nudge" and p == 6 then
-      local next_c, idx = catalog.step_clamped(catalog.CYCL_OPTS, t.nudge_cycle == true, d)
-      t.nudge_cycle = next_c
-      self:show_list_overlay("CYCLE", catalog.CYCL_LABELS, idx)
+    elseif mode_id == "nudge" then
+      if p == 5 then
+        t.min = clamp_int((t.min or 1) + d, 1, 4)
+        self:show_slider_overlay("MIN", t.min, 1, 4)
+      elseif p == 6 then
+        t.max = clamp_int((t.max or 4) + d, 1, 4)
+        self:show_slider_overlay("MAX", t.max, 1, 4)
+      elseif p == 7 then
+        t.nudge_step = clamp_int((t.nudge_step or 1) + d, 1, 3)
+        self:show_slider_overlay("STEP", t.nudge_step, 1, 3)
+      elseif p == 8 then
+        local next_c, idx = catalog.step_clamped(catalog.CYCL_OPTS, t.nudge_cycle == true, d)
+        t.nudge_cycle = next_c
+        self:show_list_overlay("CYCLE", catalog.CYCL_LABELS, idx)
+      end
     elseif mode_id == "absolute" and p == 5 then
       local next_b, idx = catalog.step_clamped(catalog.BOOL_OPTS, t.invert == true, d)
       t.invert = next_b
@@ -2558,14 +2693,8 @@ function Model:ctrl_edit_shape_cell(m, t, p, d, mod)
     elseif p == 6 then edit_max()
     elseif p == 7 then
       local max_step = math.max(1, math.min(64, pmax - pmin))
-      local cur_s = (t.invert and -1 or 1) * clamp_int(tonumber(t.nudge_step) or 1, 1, max_step)
-      local nxt = cur_s + d
-      if cur_s < 0 and nxt >= 0 then nxt = nxt + 1 elseif cur_s > 0 and nxt <= 0 then nxt = nxt - 1 end
-      nxt = clamp_int(nxt, -max_step, max_step)
-      if nxt == 0 then nxt = (d >= 0) and 1 or -1 end
-      t.invert = (nxt < 0)
-      t.nudge_step = math.abs(nxt)
-      self:show_slider_overlay("STEP", nxt, -max_step, max_step)
+      t.nudge_step = clamp_int((tonumber(t.nudge_step) or 1) + d, 1, max_step)
+      self:show_slider_overlay("STEP", t.nudge_step, 1, max_step)
     elseif p == 8 then
       local next_c, idx = catalog.step_clamped(catalog.CYCL_OPTS, t.nudge_cycle == true, d)
       t.nudge_cycle = next_c
@@ -2602,6 +2731,12 @@ function Model:ctrl_open_guided_for_focus()
   local pmin, pmax = self.dt2.domain(pdef)
   local cell = ctx.shp_cells and ctx.shp_cells[ctx.param - 5]
   if not cell or cell.readonly then return false end
+  if is_nudge_target(t, src) and t.nudge_values and ctx.param == 8 then
+    local step = clamp_int(self.state.ctrl_nudge_step, 1, #t.nudge_values)
+    self:open_guided_editor({ title = "STEP VALUE", param = pdef, track = t.track, cur = t.nudge_values[step],
+      lo = pmin, hi = pmax, on_commit = function(v) t.nudge_values[step] = v end })
+    return true
+  end
   if cell.key == "MIN" then
     self:open_guided_editor({ title = "MIN", param = pdef, track = t.track, cur = t.min, lo = pmin, hi = pmax, on_commit = function(v) t.min = v end })
     return true
@@ -3448,7 +3583,7 @@ function Model:open_settings_overlay(opts)
   st.stng_tab = 1
   st.stng_diag_idx = 1
   self:clear_edit_overlay()
-  st.stng_col = clamp_int(st.stng_col or 1, 1, 5)
+  st.stng_col = clamp_int(st.stng_col or 1, 1, STNG_COL_COUNT)
   if not (opts and opts.skip_fetch)
     and r.dt2_midi_config == nil and r.pending_sync == nil and not r.boot_no_dt2 and r.request_settings then
     r:request_settings({ silent = true })
@@ -3480,7 +3615,7 @@ function Model:stng_edit_value(d)
   if d == 0 then return end
   local st = self.state
   local r = self.router
-  local col = clamp_int(st.stng_col or 1, 1, 5)
+  local col = clamp_int(st.stng_col or 1, 1, STNG_COL_COUNT)
   if col == 1 then
     r.config.sync_on_pc = catalog.step_clamped(catalog.BOOL_OPTS, r.config.sync_on_pc == true, d)
   elseif col == 2 then
@@ -3492,6 +3627,8 @@ function Model:stng_edit_value(d)
   elseif col == 5 then
     r.config.active_track_poll = catalog.step_clamped(STNG_POLL_MODES, r.config.active_track_poll or "off", d)
     r.next_active_track_poll_at = 0
+  elseif col == 6 then
+    r.config.dt2_send_mode = catalog.step_clamped(STNG_DT2_SEND_MODES, r.config.dt2_send_mode, d)
   end
   self:schedule_save()
 end
@@ -3510,13 +3647,14 @@ function Model:build_settings_overlay()
   return {
     tab = st.stng_tab,
     diag_idx = st.stng_diag_idx,
-    col = clamp_int(st.stng_col or 1, 1, 5),
+    col = clamp_int(st.stng_col or 1, 1, STNG_COL_COUNT),
     cols = {
       { key = "PC SYNC",   val = r.config.sync_on_pc and "AUTO" or "MAN" },
       { key = "SYNC MODE", val = mode_short },
       { key = "BOOT SYNC", val = boot_short },
       { key = "REL INIT",  val = rel_short },
       { key = "TRK POLL",  val = poll_short },
+      { key = "DT2 SEND",  val = r.config.dt2_send_mode == "hybrid" and "HYBR" or "CC" },
     },
     active_track = r.active_track,
     auto_channel = r.config.auto_channel or 0,
@@ -4024,7 +4162,7 @@ function Model:enc(n, d)
       st.stng_tab = clamp_int(st.stng_tab + d, 1, 2)
     elseif st.stng_tab == 2 then
       if n == 2 then
-        st.stng_col = clamp_int(st.stng_col + d, 1, 5)
+        st.stng_col = clamp_int(st.stng_col + d, 1, STNG_COL_COUNT)
         self:schedule_save()
       elseif n == 3 then
         self:stng_edit_value(d)
@@ -4110,6 +4248,7 @@ function Model:enc(n, d)
         else
           st.ctrl_tab = 3
         end
+        st.ctrl_nudge_step = 1
         local next_ctx = self:ctrl_context()
         local valid = self:ctrl_valid_params(next_ctx)
         if #valid > 0 then
@@ -4617,11 +4756,13 @@ function Model:handle_short_k3()
         self:ctrl_add_dest()
       elseif ctx.tab == 1 and ctx.watch_screen then
         return
+      elseif self:ctrl_toggle_note_thru(ctx) then
+        return
       elseif ctx.param == 5 then
         self:ctrl_toggle_learn()
       elseif ctx.param == 10 then
         if ctx.tab == 2 then
-          self:ctrl_toggle_range_rel()
+          if not self:ctrl_toggle_nudge_list(ctx) then self:ctrl_toggle_range_rel() end
         else
           self:ctrl_toggle_learn()
         end

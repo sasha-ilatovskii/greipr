@@ -37,6 +37,11 @@ function M.round(value)
   return math.floor(value + 0.5)
 end
 
+function M.quantize(value, steps)
+  if not steps or steps == 1 then return M.round(value) end
+  return M.round(value * steps) / steps
+end
+
 function M.parse_midi(bytes)
   if not bytes or #bytes == 0 then
     return { type = "other", channel = 1, number = 0, value = 0, normalized = 0 }
@@ -324,12 +329,9 @@ function M.is_gate_pressed(event, gate_type)
   return (event.value or 0) > 0
 end
 
-function M.matches_source(port_id, event, source)
+function M.matches_value_source(port_id, event, source)
   if not event or not source or not source.type or source.type == "none" then
     return false
-  end
-  if (source.gate_port ~= nil or source.port ~= nil) and M.matches_touch_gate(port_id, event, source) then
-    return true
   end
   if source.port == nil or tonumber(source.port) ~= tonumber(port_id) then
     return false
@@ -346,6 +348,13 @@ function M.matches_source(port_id, event, source)
   return tonumber(event.number) == tonumber(source.number)
 end
 
+function M.matches_source(port_id, event, source)
+  return source and source.type and source.type ~= "none"
+    and (((source.gate_port ~= nil or source.port ~= nil) and M.matches_touch_gate(port_id, event, source))
+      or M.matches_value_source(port_id, event, source))
+    or false
+end
+
 function M.transform_normalized(value, target)
   local src = target.invert and (1 - value) or value
   local curved = src
@@ -357,24 +366,30 @@ function M.transform_normalized(value, target)
   return M.clamp(curved, 0, 1)
 end
 
-function M.target_value(normalized, target)
+function M.target_value(normalized, target, steps)
   local low = tonumber(target.min or 0)
   local high = tonumber(target.max or 127)
-  return M.round(low + M.transform_normalized(normalized, target) * (high - low))
+  return M.quantize(low + M.transform_normalized(normalized, target) * (high - low), steps)
 end
 
 -- Computes the next target value for a button `nudge` step (supports pos/neg and wrap cycling).
-function M.nudge_value(current, min_v, max_v, step, invert, cycle)
-  local lo = math.floor(tonumber(min_v) or 0)
-  local hi = math.floor(tonumber(max_v) or 127)
-  if lo > hi then lo, hi = hi, lo end
-  local dir = invert and -1 or 1
+function M.nudge_value(current, min_v, max_v, step, backwards, cycle, steps)
+  local lower = tonumber(min_v) or 0
+  local upper = tonumber(max_v) or 127
+  local descending = lower > upper
+  if descending then lower, upper = upper, lower end
+  local lo, hi = math.floor(lower), math.floor(upper)
+  local dir = (descending ~= (backwards == true)) and -1 or 1
   local sz = math.max(1, math.floor(tonumber(step) or 1))
   if current == nil then
     return (dir > 0) and lo or hi
   end
+  local anchor = tonumber(current)
+  if cycle and (anchor < lower or anchor > upper) then
+    return M.clamp(anchor, lower, upper)
+  end
   if lo == hi then return lo end
-  local cur = math.floor(tonumber(current) + 0.5)
+  local cur = M.quantize(anchor, steps)
   if cycle then
     local raw = cur + dir * sz
     return lo + ((raw - lo) % (hi - lo + 1))
@@ -382,8 +397,25 @@ function M.nudge_value(current, min_v, max_v, step, invert, cycle)
   return M.clamp(cur + dir * sz, lo, hi)
 end
 
--- Computes shaped integer value along [start_val -> goal_val] for progress in [0..1].
-function M.glide_value(start_val, goal_val, progress, curve)
+function M.nudge_list_index(values, index, current, backwards, cycle, output_value)
+  local count = #values
+  local dir = backwards and -1 or 1
+  if not index and current ~= nil then
+    for i = backwards and count or 1, backwards and 1 or count, dir do
+      if output_value(values[i]) == current then
+        index = i
+        break
+      end
+    end
+  end
+  if not index then return backwards and count or 1 end
+  local next_index = index + dir
+  if cycle then return 1 + ((next_index - 1) % count) end
+  return M.clamp(next_index, 1, count)
+end
+
+-- Computes a shaped value along [start_val -> goal_val] for progress in [0..1].
+function M.glide_value(start_val, goal_val, progress, curve, steps)
   local p = M.clamp(tonumber(progress) or 0, 0, 1)
   local shaped = p
   if curve == "exponential" then
@@ -393,7 +425,8 @@ function M.glide_value(start_val, goal_val, progress, curve)
   end
   local s = tonumber(start_val) or 0
   local g = tonumber(goal_val) or 127
-  return M.clamp(M.round(s + shaped * (g - s)), 0, 127)
+  steps = steps or 1
+  return M.clamp(M.quantize(s + shaped * (g - s), steps), 0, 128 - 1 / steps)
 end
 M.attractor_value = M.glide_value
 
@@ -459,18 +492,20 @@ function M.cc_message(channel, cc, value)
   }
 end
 
+function M.nrpn_messages(channel, number, value14)
+  return {
+    M.cc_message(channel, 99, (number >> 7) & 0x7F),
+    M.cc_message(channel, 98, number & 0x7F),
+    M.cc_message(channel, 6, (value14 >> 7) & 0x7F),
+    M.cc_message(channel, 38, value14 & 0x7F),
+  }
+end
+
 function M.feedback_messages(source, value)
   local channel = tonumber(source.channel) or 1
   local norm = M.clamp(value, 0, 127) / 127
   if source.type == "nrpn" then
-    local num = tonumber(source.number)
-    local data14 = M.round(norm * 16383)
-    return {
-      M.cc_message(channel, 99, (num >> 7) & 0x7F),
-      M.cc_message(channel, 98, num & 0x7F),
-      M.cc_message(channel, 6, (data14 >> 7) & 0x7F),
-      M.cc_message(channel, 38, data14 & 0x7F),
-    }
+    return M.nrpn_messages(channel, tonumber(source.number), M.round(norm * 16383))
   elseif source.type == "pitchbend" then
     local data14 = M.round(norm * 16383)
     return {

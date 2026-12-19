@@ -102,6 +102,11 @@
     { value: "all", code: "ALL", label: "All Messages" },
   ];
 
+  const DT2_SEND_OPTIONS: SelectOption[] = [
+    { value: "cc", code: "CC", label: "CC" },
+    { value: "hybrid", code: "HYBR", label: "Hybrid (LFO Speed and Depth via NRPN)" },
+  ];
+
   const SYNC_ON_PC_OPTIONS: SelectOption[] = [
     { value: "off", code: "OFF", label: "Off (Manual Sync)" },
     { value: "on", code: "ON", label: "On (Sync on Program Change)" },
@@ -559,6 +564,15 @@
                   onchange={(val) =>
                     greipr.updateConfig({
                       passthrough: val as GreiprConfig["passthrough"],
+                    })}
+                />
+                <OptionStepper
+                  label="DT2 SEND"
+                  value={cfg.dt2_send_mode}
+                  options={DT2_SEND_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      dt2_send_mode: val as GreiprConfig["dt2_send_mode"],
                     })}
                 />
                 <OptionStepper

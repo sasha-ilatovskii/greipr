@@ -303,18 +303,25 @@ function M.sync_target_domain(dt2, target, prev_spec)
   local new_spec = target.parameter_id and dt2.BY_ID[target.parameter_id] or nil
   local old_min, old_max = dt2.domain(prev_spec)
   local new_min, new_max = dt2.domain(new_spec)
+  local nudge = target.mode == "nudge"
+  local descending = nudge and (tonumber(target.min) or old_min) > (tonumber(target.max) or old_max)
   if prev_spec == nil or old_min ~= new_min or old_max ~= new_max then
-    target.min = new_min
-    target.max = new_max
+    target.min = descending and new_max or new_min
+    target.max = descending and new_min or new_max
   else
     local lo = clamp_int(tonumber(target.min) or new_min, new_min, new_max)
-    local hi = clamp_int(tonumber(target.max) or new_max, lo, new_max)
+    local hi = clamp_int(tonumber(target.max) or new_max, nudge and new_min or lo, new_max)
     target.min = lo
     target.max = hi
   end
   if target.nudge_step ~= nil then
     local span = math.max(1, math.min(64, new_max - new_min))
     target.nudge_step = clamp_int(tonumber(target.nudge_step) or 1, 1, span)
+  end
+  if target.nudge_values then
+    for i, value in ipairs(target.nudge_values) do
+      target.nudge_values[i] = dt2.clamp_value(new_spec, value, new_spec and new_spec.nrpn_tx_steps ~= nil)
+    end
   end
 end
 

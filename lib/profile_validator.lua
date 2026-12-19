@@ -41,6 +41,20 @@ local function is_int_in(v, lo, hi)
   return n ~= nil and n >= lo and n <= hi and math.floor(n) == n
 end
 
+local function valid_nudge_values(values, lo, hi, steps)
+  if type(values) ~= "table" or #values == 0 then return false end
+  for i, value in pairs(values) do
+    if not is_int_in(i, 1, #values) or type(i) ~= "number" or type(value) ~= "number"
+      or not (value >= lo and value <= hi) or value * steps % 1 ~= 0 then
+      return false
+    end
+  end
+  for i = 1, #values do
+    if values[i] == nil then return false end
+  end
+  return true
+end
+
 local function target_state_key(dt2, meta, t)
   if not t or not t.parameter_id then return nil end
   if meta and (meta.is_meta_target(t) or meta.is_sys_source(t)) then return nil end
@@ -158,6 +172,12 @@ function M.validate(data, deps)
         if src.gate_number ~= nil and not is_int_in(src.gate_number, 0, 127) then
           err(pfx .. "source.gate_number must be 0..127")
         end
+        if src.note_thru ~= nil and type(src.note_thru) ~= "boolean" then
+          err(pfx .. "source.note_thru must be a boolean")
+        end
+        if src.gate_note_thru ~= nil and type(src.gate_note_thru) ~= "boolean" then
+          err(pfx .. "source.gate_note_thru must be a boolean")
+        end
         local p01_error = mc and mc.p01_source_error(src)
         if p01_error then err(pfx .. p01_error) end
       end
@@ -172,6 +192,15 @@ function M.validate(data, deps)
             err(tpfx .. "target must be a table")
           else
             local pid = t.parameter_id
+            if t.nudge_values ~= nil then
+              local param = dt2 and dt2.BY_ID[pid]
+              local steps = param and param.nrpn_tx_steps or 1
+              local lo, hi = 1, 4
+              if param then lo, hi = dt2.domain(param, steps > 1) end
+              if (not param and pid ~= "meta.snap_slot") or not valid_nudge_values(t.nudge_values, lo, hi, steps) then
+                err(tpfx .. "target.nudge_values must be a non-empty array of values in the parameter's domain")
+              end
+            end
             if pid ~= nil then
               local is_meta = (meta and meta.BY_ID[pid] ~= nil) or (t.track == "sys")
               if is_meta then
@@ -179,6 +208,13 @@ function M.validate(data, deps)
                   err(tpfx .. "unknown meta parameter_id '" .. tostring(pid) .. "'")
                 elseif t.mode ~= nil and not meta.mode_allowed(meta.BY_ID[pid], t.mode) then
                   err(tpfx .. "mode '" .. tostring(t.mode) .. "' not allowed for " .. pid)
+                end
+                if pid == "meta.snap_slot" and t.mode == "nudge" then
+                  for _, bound in ipairs({ "min", "max" }) do
+                    if t[bound] ~= nil and not is_int_in(t[bound], 1, 4) then
+                      err(tpfx .. "target." .. bound .. " must be 1..4 for '" .. pid .. "'")
+                    end
+                  end
                 end
               else
                 local pdef = dt2 and dt2.BY_ID[pid]

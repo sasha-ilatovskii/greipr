@@ -29,6 +29,7 @@ local PC_ROLLBACK_SYNC_GAP_MS = 40
 local MORPH_MIN_INTERVAL_MS = 25
 local RECALL_BATCH_INTERVAL_MS = 15
 local LEARN_REL_PROBE_MS = 300
+local SAMPLE_SELECT_NRPN = (1 << 7) | 3
 M.SNAP_TX_BATCH_SIZE = 24
 M.MAX_SNAP_PARAMS = 24 -- deprecated; kept only for legacy callers, no longer enforced
 M.DT2_PORT = 1
@@ -48,6 +49,7 @@ local function default_config()
     armed = true,
     auto_channel = 10,
     fx_channel = 0, -- 0 = off by default (avoid colliding with Track 16)
+    dt2_send_mode = "cc", -- "cc" | "hybrid"
     passthrough = "notes", -- "off" | "notes" | "all"
     sync_on_pc = true,
     startup_sync = "needed", -- "needed" | "always" | "off"
@@ -62,18 +64,35 @@ end
 local function clone_target(t, dt2)
   local step = math.floor(tonumber(t.nudge_step) or 1)
   if step < 1 then step = 1 elseif step > 64 then step = 64 end
+  local nudge_values
+  if type(t.nudge_values) == "table" and #t.nudge_values > 0 then
+    nudge_values = {}
+    for i = 1, #t.nudge_values do
+      local value = t.nudge_values[i]
+      if type(value) ~= "number" or not (value > -math.huge and value < math.huge) then
+        nudge_values = nil
+        break
+      end
+      nudge_values[i] = value
+    end
+  end
   if meta_engine.is_meta_target(t) then
+    local slot_nudge = t.parameter_id == "meta.snap_slot" and t.mode == "nudge"
     return meta_engine.normalize_target({
       track = "sys",
       parameter_id = t.parameter_id,
       mode = t.mode,
       mom = t.mom,
+      min = slot_nudge and t.min or nil,
+      max = slot_nudge and t.max or nil,
+      attr_return = slot_nudge and t.attr_return or nil,
       meta_arg = t.meta_arg,
       meta_arg2 = t.meta_arg2,
       curve = t.curve or "linear",
       invert = t.invert == true,
       nudge_step = step,
       nudge_cycle = t.nudge_cycle == true,
+      nudge_values = nudge_values,
     })
   end
   local pdef = (dt2 and t.parameter_id) and dt2.BY_ID[t.parameter_id] or nil
@@ -122,6 +141,7 @@ local function clone_target(t, dt2)
     enc_scale = tonumber(t.enc_scale) or 1,
     nudge_step = step,
     nudge_cycle = t.nudge_cycle == true,
+    nudge_values = nudge_values,
     attr_beats = beats,
     attr_return = attr_return,
   }
@@ -171,16 +191,26 @@ local function clone_mapping(m, next_id, dt2)
     end
   end
   local is_rel_src = (src_type == "cc") and (src.enc_fmt ~= nil)
-  if not is_rel_src then
-    for _, t in ipairs(targets) do
-      if not meta_engine.is_meta_target(t) then
-        local tm = t.mode or src_mode
-        if t.invert == true and (tm == "absolute" or tm == "pickup" or tm == "scale" or tm == "glide" or tm == "toggle") then
-          if t.min ~= nil and t.max ~= nil and t.min < t.max then
-            t.min, t.max = t.max, t.min
-            t.invert = false
-          end
+  for _, t in ipairs(targets) do
+    local tm = t.mode or src_mode
+    if tm == "nudge" then
+      t.mode = tm
+      if t.invert then
+        if t.nudge_values then
+          -- Legacy List direction flag: bake it into the step order.
+          local values, n = {}, #t.nudge_values
+          for i = n, 1, -1 do values[#values + 1] = t.nudge_values[i] end
+          t.nudge_values = values
+        elseif t.min < t.max then
+          t.min, t.max = t.max, t.min
         end
+        t.invert = false
+      end
+    elseif not is_rel_src and not meta_engine.is_meta_target(t) and t.invert
+      and (tm == "absolute" or tm == "pickup" or tm == "scale" or tm == "glide" or tm == "toggle") then
+      if t.min ~= nil and t.max ~= nil and t.min < t.max then
+        t.min, t.max = t.max, t.min
+        t.invert = false
       end
     end
   end
@@ -196,11 +226,14 @@ local function clone_mapping(m, next_id, dt2)
       channel = (src.channel and tonumber(src.channel)) or (has_src and 1 or nil),
       number = (src.number and tonumber(src.number)) or (has_src and 0 or nil),
       mode = src_mode,
+      note_thru = (src_type == "note" and tonumber(src.port) ~= M.DT2_PORT and src.note_thru == true) or nil,
       gate_type = gate_type,
       gate_port = (has_src and src.gate_port ~= nil) and tonumber(src.gate_port) or nil,
       gate_channel = gate_ch,
       gate_number = gate_num,
       gate_timeout_ms = gate_tmo,
+      gate_note_thru = (gate_type == "note" and tonumber(src.gate_port or src.port) ~= M.DT2_PORT
+        and src.gate_note_thru == true) or nil,
     },
     targets = targets,
   }
@@ -320,6 +353,9 @@ function M.new(deps)
     attractor_state = {},
     last_ctrl_norm = {},
     echo_guard = {},
+    forwarded_notes = {},
+    nudge_cursors = {},
+    nudge_gate_origins = {},
     port_activity = {},
     last_dt2_raw_event = nil,
     last_dt2_midi_at = nil,
@@ -372,6 +408,7 @@ function M.new(deps)
     pending_api = {},
     pending_sync = nil,
     sync_queue = {},
+    sample_selections = {},
     poll_fail_streak = 0,
     sync_drain_until = 0,
     sync_drain_started_at = 0,
@@ -1028,6 +1065,7 @@ function Router:set_active_snap_slot(slot)
   local s = math.floor(tonumber(slot) or 1)
   if s < 1 then s = 1 elseif s > 4 then s = 4 end
   local changed = (self.active_snap_slot ~= s)
+  if changed then self.nudge_cursors["SYS:meta.snap_slot"] = nil end
   self.active_snap_slot = s
   self:broadcast_sys_feedback("sys.snap_slot")
   if changed then
@@ -1071,6 +1109,7 @@ function Router:panic_reset(opts)
   end
   self.attractor_state = {}
   self.momentary_prev = {}
+  self.nudge_gate_origins = {}
   self.meta_prev = {}
   self.button_held = {}
   self.pickup_state = {}
@@ -1140,7 +1179,8 @@ function Router:apply_morph_now(pos, opts, now)
           next_v = (shaped >= 0.5) and entry.target_v or entry.base_v
         end
       else
-        next_v = self.mc.clamp(self.mc.round(entry.base_v + shaped * (entry.target_v - entry.base_v)), 0, 127)
+        local param = self.dt2.BY_ID[entry.target.parameter_id]
+        next_v = self:target_output_value(param, entry.base_v + shaped * (entry.target_v - entry.base_v))
       end
       if next_v ~= nil and next_v ~= self.param_state[entry.key] then
         if sent_count < batch then
@@ -1437,6 +1477,8 @@ function Router:load_profile_data(data)
   self.last_sync_pool = {}
   self.snap_exclude = {}
   self.recall_queue = nil
+  self.nudge_cursors = {}
+  self.nudge_gate_origins = {}
   self.pickup_state = {}
   self.scale_state = {}
   self.rel_base = {}
@@ -1607,6 +1649,8 @@ function Router:apply_config(cfg)
         end
       end
       self.config.track_channels = tc
+    elseif k == "dt2_send_mode" then
+      self.config.dt2_send_mode = v == "hybrid" and "hybrid" or "cc"
     elseif k == "dt2_port" or k == "sync_slot" then
       -- Ignore stale saved port indices or legacy manual sync_slot (DT2 reports active slot via 0x54/0x58/0x5A).
     elseif k == "active_profile" or self.config[k] ~= nil then
@@ -1660,8 +1704,62 @@ function Router:broadcast_sys_feedback(state_id)
   feedback_engine.broadcast_sys(self, state_id)
 end
 
+function Router:normalize_state_value(key, value)
+  local _, pid = parse_param_key(key)
+  local param = pid and self.dt2.BY_ID[pid]
+  if param and param.nrpn_tx_steps then return self.dt2.clamp_value(param, value, true) end
+  return self.mc.clamp(self.mc.round(value), 0, 127)
+end
+
+function Router:nudge_state_key(key)
+  if key:sub(1, 5) == "AUTO:" and self.active_track then
+    return tostring(self.active_track) .. key:sub(5)
+  end
+  return key
+end
+
+local function same_nudge_list(a, b)
+  if a == b then return true end
+  if #a ~= #b then return false end
+  for i, value in ipairs(a) do
+    if b[i] ~= value then return false end
+  end
+  return true
+end
+
+function Router:nudge_target_key(target)
+  if target.track == "sys" then return "SYS:" .. target.parameter_id end
+  local key = self:state_key(target)
+  return key and self:nudge_state_key(key)
+end
+
+function Router:nudge_list_value(target, current, backwards)
+  local is_sys = target.track == "sys"
+  local key = self:nudge_target_key(target)
+  local values = target.nudge_values
+  local param = self.dt2.BY_ID[target.parameter_id]
+  local steps = self:target_substeps(param)
+  local function output_value(value)
+    if is_sys then return self.mc.clamp(self.mc.round(value), 1, 4) end
+    return self:target_output_value(param, value)
+  end
+  local cursor = self.nudge_cursors[key]
+  local index = cursor and cursor.steps == steps and same_nudge_list(cursor.values, values) and cursor.index or nil
+  local anchor = current ~= nil and output_value(current) or nil
+  local next_index = self.mc.nudge_list_index(values, index, anchor, backwards, target.nudge_cycle == true, output_value)
+  local value = output_value(values[next_index])
+  return value, { key = key, values = values, steps = steps, index = next_index, value = value }
+end
+
+function Router:invalidate_nudge_cursor(key, value)
+  local cursor_key = self:nudge_state_key(key)
+  local cursor = self.nudge_cursors[cursor_key]
+  if cursor and cursor.value ~= value then self.nudge_cursors[cursor_key] = nil end
+end
+
 function Router:set_param_state(key, value, propagate_feedback)
-  local v = self.mc.clamp(self.mc.round(value), 0, 127)
+  local v = self:normalize_state_value(key, value)
+  self:invalidate_nudge_cursor(key, v)
   if self.param_state[key] == v then return end
   self.param_state[key] = v
   self:disarm_pickups_for(key)
@@ -1679,21 +1777,59 @@ function Router:is_target_track_syncing(target)
   return tonumber(target.track) == syncing
 end
 
+function Router:target_substeps(param)
+  if self.config.dt2_send_mode == "hybrid" and param and param.nrpn and param.nrpn_tx_steps then
+    return param.nrpn_tx_steps
+  end
+  return 1
+end
+
+function Router:mapping_output_range(param, lo, hi)
+  if self:target_substeps(param) == 1 then return lo, hi end
+  local _, cc_max = self.dt2.domain(param)
+  local _, precise_max = self.dt2.domain(param, true)
+  -- Keep the configured CC-domain endpoints. Its top endpoint represents the full NRPN ceiling.
+  return lo == cc_max and precise_max or lo, hi == cc_max and precise_max or hi
+end
+
+function Router:target_output_value(param, value)
+  local steps = self:target_substeps(param)
+  return self.dt2.clamp_value(param, self.mc.quantize(value, steps), steps > 1)
+end
+
+local function is_sample_selector(param)
+  return param.id == "source.sample.bank" or param.id == "source.sample.slot"
+end
+
 function Router:send_target(target, value, origin_source, owner_pkey)
   if self:is_target_track_syncing(target) then return nil end
   local channel, param = self:resolve_target_channel(target)
   if not channel or not param then return nil end
-  local v = self.dt2.clamp_value(param, self.mc.round(value))
+  local steps = self:target_substeps(param)
+  local v = self:target_output_value(param, value)
   if not self.config.armed then
     return v, param
   end
   local key = self:state_key(target)
+  self:invalidate_nudge_cursor(key, v)
+  if is_sample_selector(param) then
+    local track = tonumber(target.track)
+    if target.track == "current" then track = tonumber(self.active_track) end
+    dt2_sync.invalidate_sample_selection(self, track)
+  end
   local prev = self.param_state[key]
   self.param_state[key] = v
   self:disarm_pickups_for(key, owner_pkey)
-  local bytes = self.mc.cc_message(channel, param.cc, v)
-  self:record_echo(self.config.dt2_port, bytes)
-  self.send_midi(self.config.dt2_port, bytes)
+  if steps > 1 then
+    for _, bytes in ipairs(self.mc.nrpn_messages(channel, param.nrpn, self.mc.round(v * steps))) do
+      self:record_echo(self.config.dt2_port, bytes)
+      self.send_midi(self.config.dt2_port, bytes)
+    end
+  else
+    local bytes = self.mc.cc_message(channel, param.cc, v)
+    self:record_echo(self.config.dt2_port, bytes)
+    self.send_midi(self.config.dt2_port, bytes)
+  end
   if prev ~= v then
     self:broadcast_feedback(key, v, origin_source)
   end
@@ -1722,6 +1858,7 @@ function Router:start_learn(on_capture, opts)
   self.learn.external_only = (opts and opts.external_only == true)
   self.learn.on_capture = on_capture
   self.learn.on_dt2 = nil
+  self.learn.dt2_session = nil
   self.learn.audition_target = nil
   self.learn.audition_source = nil
   self.learn.rel_samples = {}
@@ -1739,6 +1876,7 @@ function Router:start_dt2_learn(on_dt2, opts)
   self.learn.gate_learn = false
   self.learn.on_capture = nil
   self.learn.on_dt2 = on_dt2
+  self.learn.dt2_session = {}
   self.learn.audition_target = nil
   self.learn.audition_source = nil
   self.learn.rel_samples = {}
@@ -1756,6 +1894,7 @@ function Router:start_two_way_learn(opts)
   self.learn.external_only = true
   self.learn.on_capture = opts.on_ctrl
   self.learn.on_dt2 = opts.on_dt2
+  self.learn.dt2_session = opts.on_dt2 and {} or nil
   self.learn.audition_target = nil
   self.learn.audition_source = nil
   self.learn.rel_samples = {}
@@ -1770,6 +1909,7 @@ function Router:stop_learn()
   self.learn.detect_relative = false
   self.learn.on_capture = nil
   self.learn.on_dt2 = nil
+  self.learn.dt2_session = nil
   self.learn.audition_target = nil
   self.learn.audition_source = nil
   self.learn.rel_samples = {}
@@ -1777,6 +1917,19 @@ function Router:stop_learn()
   self.learn.probe_event = nil
   self.learn.probe_deadline = nil
   self.on_change("learn_stopped")
+end
+
+function Router:capture_dt2_target(target)
+  local cb = self.learn.active and self.learn.on_dt2
+  if not cb or not target then return false end
+  if not self.learn.keep_active then
+    self.learn.active = false
+    self.learn.on_dt2 = nil
+    self.learn.dt2_session = nil
+  end
+  cb(target)
+  self.on_change("learn_captured")
+  return true
 end
 
 function Router:finish_learn_probe(enc_fmt)
@@ -1815,6 +1968,18 @@ end
 
 function Router:is_sysex_rx_active()
   return self.sysex_parser ~= nil and self.sysex_parser:is_active()
+end
+
+local function dt2_midi_value(param, event, val7)
+  if event.type == "nrpn" and param.nrpn_tx_steps then
+    return event.value / param.nrpn_tx_steps
+  end
+  return val7
+end
+
+local function dt2_midi_state_value(dt2, param, event, val7)
+  if param.kind == "toggle" then return val7 > 0 and 1 or 0 end
+  return dt2.clamp_value(param, dt2_midi_value(param, event, val7), true)
 end
 
 function Router:handle_dt2_midi(bytes)
@@ -1869,6 +2034,7 @@ function Router:handle_dt2_midi(bytes)
     local next_slot = event.value
     self.current_pattern = next_slot
     if prev_slot == nil or prev_slot ~= next_slot then
+      dt2_sync.reset_sample_selections(self)
       mode_engine.on_pattern_change(self, prev_slot, next_slot)
     end
     local now = self.now_ms()
@@ -1883,20 +2049,27 @@ function Router:handle_dt2_midi(bytes)
   end
 
   if event.type == "cc" or event.type == "nrpn" then
-    local val7 = event.type == "nrpn" and ((event.value >> 7) & 0x7F) or event.value
-    local fx_map = event.type == "nrpn" and self.dt2.BY_FX_NRPN or self.dt2.BY_FX_CC
-    local trk_map = event.type == "nrpn" and self.dt2.BY_TRACK_NRPN or self.dt2.BY_TRACK_CC
+    local is_nrpn = event.type == "nrpn"
+    if is_nrpn and event.number == SAMPLE_SELECT_NRPN then
+      -- Adjacent sample indices can emit the same Data Entry payload.
+      dt2_sync.queue_sample_change(self, event.channel)
+      return
+    end
+    local val7 = is_nrpn and ((event.value >> 7) & 0x7F) or event.value
+    local fx_map = is_nrpn and self.dt2.BY_FX_NRPN or self.dt2.BY_FX_CC
+    local trk_map = is_nrpn and self.dt2.BY_TRACK_NRPN or self.dt2.BY_TRACK_CC
     local learned_target = nil
 
-    if self.config.fx_channel and event.channel == self.config.fx_channel then
-      local fx_list = fx_map[event.number]
-      if fx_list then
-        for _, param in ipairs(fx_list) do
-          local norm_val = (param.kind == "toggle") and (val7 > 0 and 1 or 0) or self.dt2.clamp_value(param, val7)
+    local fx_list = fx_map[event.number]
+    if fx_list then
+      local on_fx_channel = event.channel == self.config.fx_channel
+      for _, param in ipairs(fx_list) do
+        -- DT2 emits Mixer NRPNs on the selected track's channel. Their
+        -- addresses are distinct from track NRPNs; Mixer CCs can overlap.
+        if on_fx_channel or (is_nrpn and param.section == "Mixer") then
+          local norm_val = dt2_midi_state_value(self.dt2, param, event, val7)
           self:set_param_state("FX:" .. param.id, norm_val, true)
-        end
-        if fx_list[1] then
-          learned_target = { track = "fx", parameter_id = fx_list[1].id, param = fx_list[1], value = val7 }
+          learned_target = learned_target or { track = "fx", parameter_id = param.id, param = param, value = val7 }
         end
       end
     end
@@ -1906,39 +2079,34 @@ function Router:handle_dt2_midi(bytes)
       local mapped_tracks = self:tracks_for_channel(event.channel)
       for _, t in ipairs(mapped_tracks) do
         for _, param in ipairs(trk_list) do
-          local norm_val = (param.kind == "toggle") and (val7 > 0 and 1 or 0) or self.dt2.clamp_value(param, val7)
+          if is_sample_selector(param) then dt2_sync.invalidate_sample_selection(self, t) end
+          local norm_val = dt2_midi_state_value(self.dt2, param, event, val7)
           self:set_param_state(tostring(t) .. ":" .. param.id, norm_val, true)
         end
       end
       if not learned_target and #mapped_tracks > 0 and trk_list[1] then
-        learned_target = { track = mapped_tracks[1], parameter_id = trk_list[1].id, param = trk_list[1], value = val7 }
+        local param = trk_list[1]
+        learned_target = { track = mapped_tracks[1], parameter_id = param.id, param = param, value = dt2_midi_value(param, event, val7) }
       end
     end
 
     if self.config.auto_channel and event.channel == self.config.auto_channel and trk_list then
       local at = tonumber(self.active_track)
       for _, param in ipairs(trk_list) do
-        local norm_val = (param.kind == "toggle") and (val7 > 0 and 1 or 0) or self.dt2.clamp_value(param, val7)
+        if is_sample_selector(param) then dt2_sync.invalidate_sample_selection(self, at) end
+        local norm_val = dt2_midi_state_value(self.dt2, param, event, val7)
         self:set_param_state("AUTO:" .. param.id, norm_val, true)
         if at and at >= 1 and at <= 16 then
           self:set_param_state(tostring(at) .. ":" .. param.id, norm_val, true)
         end
       end
       if not learned_target and trk_list[1] then
-        learned_target = { track = "auto", parameter_id = trk_list[1].id, param = trk_list[1], value = val7 }
+        local param = trk_list[1]
+        learned_target = { track = "auto", parameter_id = param.id, param = param, value = dt2_midi_value(param, event, val7) }
       end
     end
 
-    local dst_learned = self.learn.active and self.learn.on_dt2 and learned_target
-    if dst_learned then
-      local cb = self.learn.on_dt2
-      if not self.learn.keep_active then
-        self.learn.active = false
-        self.learn.on_dt2 = nil
-      end
-      cb(learned_target)
-      self.on_change("learn_captured")
-    end
+    local dst_learned = self:capture_dt2_target(learned_target)
     self.on_change("dt2_cc")
     if dst_learned then return end
   end
@@ -2035,16 +2203,27 @@ function Router:on_midi(port_id, bytes)
     return false
   end
 
-  if self:handle_mapping_midi(port_id, event) then return true end
+  local matched, note_thru = self:handle_mapping_midi(port_id, event)
 
   -- Only external ports can pass unmatched messages through to Digitakt II.
-  if self.config.armed and should_passthrough(self.config.passthrough, event.type) then
+  local forward = self.config.armed and (note_thru or (not matched and should_passthrough(self.config.passthrough, event.type)))
+  if event.type == "note" or event.type == "noteoff" then
+    local key = port_id .. ":" .. event.channel .. ":" .. event.number
+    local held = self.forwarded_notes[key]
+    if event.type == "note" then
+      self.forwarded_notes[key] = (held == true or forward == true)
+    else
+      self.forwarded_notes[key] = nil
+      if held ~= nil then forward = held end
+    end
+  end
+  if forward then
     if self.mc.is_p01_source_event(event) then
       self:record_echo(self.config.dt2_port, bytes)
     end
     self.send_midi(self.config.dt2_port, bytes)
   end
-  return false
+  return matched
 end
 
 function Router:handle_mapping_midi(port_id, event)
@@ -2188,10 +2367,16 @@ function Router:handle_mapping_midi(port_id, event)
 
   -- Match configured mappings
   local matched = false
+  local note_thru = false
   local last_matched_idx = nil
   for idx, m in ipairs(self.mappings) do
     if m.enabled and self.mc.matches_source(port_id, event, m.source) then
       matched = true
+      if event.type == "note" and not note_thru then
+        local src = m.source
+        note_thru = (src.note_thru == true and self.mc.matches_value_source(port_id, event, src))
+          or (src.gate_note_thru == true and src.gate_type == "note" and self.mc.matches_touch_gate(port_id, event, src))
+      end
       last_matched_idx = idx
       event.port = port_id
       self:route_mapping(m, event)
@@ -2206,7 +2391,7 @@ function Router:handle_mapping_midi(port_id, event)
       self.last_activity.mapping_index = last_matched_idx
     end
     self.on_change("routed")
-    return true
+    return true, note_thru
   end
 
   return false

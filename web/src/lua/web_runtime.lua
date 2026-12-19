@@ -474,6 +474,7 @@ function M.create(host)
           values = vals,
           machine_dependent = p.machine_dependent == true,
           machine_group = p.machine_group,
+          nrpn_tx_steps = p.nrpn_tx_steps,
           machines = machines,
         }
       end
@@ -644,6 +645,7 @@ function M.create(host)
       armed = router.config.armed == true,
       auto_channel = router.config.auto_channel or 10,
       fx_channel = router.config.fx_channel or 0,
+      dt2_send_mode = router.config.dt2_send_mode,
       passthrough = router.config.passthrough or "notes",
       sync_on_pc = router.config.sync_on_pc == true,
       startup_sync = router.config.startup_sync or "needed",
@@ -1125,7 +1127,10 @@ function M.create(host)
           router:set_morph(n, { slot = t.meta_arg })
         end
       else
-        local out_val = midi_core.target_value(n, t)
+        local param = dt2_params.BY_ID[t.parameter_id]
+        local lo, hi = router:mapping_output_range(param, t.min, t.max)
+        local range = { min = lo, max = hi, curve = t.curve, invert = t.invert }
+        local out_val = midi_core.target_value(n, range, router:target_substeps(param))
         local pkey = tostring(m.id) .. ":" .. tostring(ti)
         router:send_target(t, out_val, nil, pkey)
       end

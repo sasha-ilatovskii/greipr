@@ -149,6 +149,55 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     expect(snap.mru[0].mapping_id).toBe(snap.mappings[0].id);
   });
 
+  it('roundtrips Note Thru and repeated Nudge List values through the web engine', () => {
+    engine.addMapping({
+      enabled: true,
+      source: { port: 2, type: 'note', channel: 1, number: 48, note_thru: true },
+      targets: [{
+        track: 1, parameter_id: 'filter.frequency', mode: 'nudge', min: 0, max: 127,
+        nudge_values: [7, 7, 12], nudge_cycle: true,
+      }],
+    });
+
+    for (let i = 0; i < 3; i++) {
+      engine.onMidi(2, new Uint8Array([0x90, 48, 101]));
+      engine.onMidi(2, new Uint8Array([0x80, 48, 0]));
+    }
+    expect(sentMidi.map((packet) => packet.bytes)).toEqual([
+      [0xb0, 74, 7], [0x90, 48, 101], [0x80, 48, 0],
+      [0xb0, 74, 7], [0x90, 48, 101], [0x80, 48, 0],
+      [0xb0, 74, 12], [0x90, 48, 101], [0x80, 48, 0],
+    ]);
+
+    const yaml = engine.serializeYamlProfile(engine.exportProfile());
+    const parsed = engine.parseYamlProfile(yaml);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.data?.mappings[0].source.note_thru).toBe(true);
+    expect(parsed.data?.mappings[0].targets[0].nudge_values).toEqual([7, 7, 12]);
+    expect(engine.getSnapshot().mappings[0].targets[0].nudge_values).toEqual([7, 7, 12]);
+  });
+
+  it('uses descending Nudge bounds and restores the starting value on Gate Back', () => {
+    engine.addMapping({
+      enabled: true,
+      source: { port: 2, type: 'cc', channel: 1, number: 44, enc_fmt: 'twos-complement',
+        gate_type: 'note', gate_channel: 1, gate_number: 45 },
+      targets: [{
+        track: 1, parameter_id: 'filter.frequency', mode: 'nudge', min: 30, max: 10,
+        nudge_step: 4, attr_return: true,
+      }],
+    });
+
+    engine.onMidi(1, new Uint8Array([0xb0, 74, 22]));
+    engine.onMidi(2, new Uint8Array([0x90, 45, 127]));
+    engine.onMidi(2, new Uint8Array([0xb0, 44, 1]));
+    engine.onMidi(2, new Uint8Array([0x80, 45, 0]));
+    expect(sentMidi.map((packet) => packet.bytes)).toEqual([[0xb0, 74, 18], [0xb0, 74, 22]]);
+    expect(engine.exportProfile().mappings[0].targets[0]).toMatchObject({
+      min: 30, max: 10, attr_return: true,
+    });
+  });
+
   it('supports 2-way MIDI Learn (SRC + DST)', () => {
     engine.startLearn('src');
     // Send a non-relative CC value (e.g. 50)
@@ -369,6 +418,28 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     const recalled = engine.recallSnapshot(1);
     expect(recalled).toBe(1);
     expect(engine.getSnapshot().mappings[0].primary_val).toBe(64);
+  });
+
+  it('sends and recalls fractional LFO 2 Depth from Live Touch in Hybrid mode', () => {
+    expect(engine.getSnapshot().config.dt2_send_mode).toBe('cc');
+    engine.applyConfig({ dt2_send_mode: 'hybrid' });
+    expect(engine.getSnapshot().config.dt2_send_mode).toBe('hybrid');
+    engine.addMapping({
+      enabled: true,
+      source: { port: 2, type: 'cc', channel: 1, number: 16 },
+      targets: [{ track: 1, parameter_id: 'lfo2.depth', mode: 'absolute', min: 64, max: 65 }],
+    });
+
+    engine.touchSetMappingNorm(0, 0.5);
+    const depthMessages = [[0xb0, 99, 1], [0xb0, 98, 57], [0xb0, 6, 64], [0xb0, 38, 64]];
+    expect(sentMidi.slice(-4)).toEqual(depthMessages.map((bytes) => ({ portId: 1, bytes })));
+    expect(engine.getSnapshot().mappings[0].primary_val).toBe(64.5);
+    expect(engine.captureSnapshot(1)).toBe(1);
+
+    engine.touchSetMappingNorm(0, 0);
+    expect(engine.recallSnapshot(1)).toBe(1);
+    expect(sentMidi.slice(-4)).toEqual(depthMessages.map((bytes) => ({ portId: 1, bytes })));
+    expect(engine.getSnapshot().mappings[0].primary_val).toBe(64.5);
   });
 
   it('supports per-snapshot mute/unmute, key removal, and YAML persistence', () => {
