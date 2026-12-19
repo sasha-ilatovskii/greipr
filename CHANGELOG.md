@@ -2,6 +2,17 @@
 
 All notable changes to Greipr are documented in this file.
 
+## [v0.7.0] - 2026-12-19
+
+### Features
+
+- **nudge:** Add Nudge step lists and source Note Thru
+- **digitakt:** Add hybrid MIDI output and exact sample sync
+
+### Fixes
+
+- **digitakt:** Register CC119 NRPNs and test channel routing
+
 ## [v0.6.0] - 2026-12-17
 
 ### Breaking Changes

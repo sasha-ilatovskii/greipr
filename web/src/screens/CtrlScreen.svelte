@@ -4,6 +4,7 @@
   import { greipr, type SelectOption } from "@/state/greiprStore.svelte";
   import NumberStepper from "@/components/NumberStepper.svelte";
   import OptionStepper from "@/components/OptionStepper.svelte";
+  import NudgeListEditor from "@/components/NudgeListEditor.svelte";
   import CurvePlot from "@/components/CurvePlot.svelte";
   import HoldButton from "@/components/HoldButton.svelte";
   import OrthoKeyboard from "@/components/OrthoKeyboard.svelte";
@@ -833,6 +834,7 @@
 
   function syncTargetDomain(t: MappingTarget) {
     if (!catalog) return;
+    const descending = t.mode === "nudge" && t.min > t.max;
     if (t.track === "sys") {
       const m =
         catalog.meta_actions.find((a) => a.id === t.parameter_id) ??
@@ -842,6 +844,12 @@
         t.mode = m.default_mode;
         t.meta_arg = m.default_arg;
         t.meta_arg2 = m.default_arg2;
+        if (m.id === "meta.snap_slot") {
+          t.min = descending ? 4 : 1;
+          t.max = descending ? 1 : 4;
+          clampNudgeValues(t, 1, 4);
+        }
+        else delete t.nudge_values;
       }
       return;
     }
@@ -852,8 +860,31 @@
     }
     if (!p) return;
     t.range_rel = false;
-    t.min = p.min;
-    t.max = p.max;
+    t.min = descending ? p.max : p.min;
+    t.max = descending ? p.min : p.max;
+    const precision = p.nrpn_tx_steps ?? 1;
+    clampNudgeValues(t, p.min, p.max + 1 - 1 / precision, precision);
+  }
+
+  function clampNudgeValues(target: MappingTarget, min: number, max: number, precision = 1) {
+    if (target.nudge_values) {
+      target.nudge_values = target.nudge_values.map(
+        (value) => Math.max(min, Math.min(max, Math.round(value * precision) / precision)),
+      );
+    }
+  }
+
+  function setNudgeValues(values: number[] | undefined) {
+    touchDraft((d) => {
+      const target = d.targets[selectedTargetIdx];
+      if (values && !target.nudge_values) {
+        target.range_rel = false;
+      } else if (!values && target.nudge_values) {
+        target.min ??= target.track === "sys" ? 1 : (activeParamDef?.min ?? 0);
+        target.max ??= target.track === "sys" ? 4 : (activeParamDef?.max ?? 127);
+      }
+      target.nudge_values = values;
+    });
   }
 
   function addDest() {
@@ -1856,7 +1887,7 @@
     ) {
       return true;
     }
-    if (id === "meta.snap_slot" && activeTarget.mode === "trigger") return true;
+    if (id === "meta.snap_slot" && (activeTarget.mode === "trigger" || activeTarget.mode === "nudge")) return true;
     if (id === "meta.arm" && activeTarget.mode === "set") return true;
     return false;
   });
@@ -1935,6 +1966,8 @@
           arg === "cur" ? "CUR" : arg === "0" ? "LS" : `S${pad2(Number(arg))}`;
         return `SLOT ${label}`;
       }
+      if (id === "meta.snap_slot" && t.mode === "nudge")
+        return t.nudge_values ? `LIST ${t.nudge_values.length}` : `S${t.min ?? 1}..S${t.max ?? 4} · STEP ${t.nudge_step ?? 1}`;
       if (id === "meta.snap_slot")
         return `SLOT S${pad2(Number(t.meta_arg ?? 1))}`;
       if (id === "meta.arm")
@@ -1950,7 +1983,8 @@
     const rangeStr = isSingle
       ? formatRangeDisplay(t.max)
       : `${formatRangeDisplay(t.min)}..${formatRangeDisplay(t.max)}`;
-    if (t.mode === "nudge") return `${rangeStr} · STEP ${t.nudge_step ?? 1}`;
+    if (t.mode === "nudge")
+      return t.nudge_values ? `LIST ${t.nudge_values.length}` : `${rangeStr} · STEP ${t.nudge_step ?? 1}`;
     const curveCode =
       CURVE_OPTIONS.find((c) => c.value === (t.curve ?? "linear"))?.code ??
       "LIN";
@@ -1977,6 +2011,43 @@
     return greipr.formatParamValue(activeParamDef.id, val);
   }
 </script>
+
+{#snippet mappingSwitch(label: string, checked: boolean, onclick: () => void)}
+  <button type="button" role="switch" aria-checked={checked} class="toggle-row" class:on={checked} {onclick}>
+    <span class="toggle-label">{label}</span>
+    <span class="toggle-track" class:on={checked} aria-hidden="true">
+      <span class="toggle-thumb"></span>
+    </span>
+  </button>
+{/snippet}
+
+{#snippet nudgeSwitches(target: MappingTarget)}
+  {@render mappingSwitch("CYCLE WRAP", Boolean(target.nudge_cycle),
+    () => touchDraft((d) => (d.targets[selectedTargetIdx].nudge_cycle = !target.nudge_cycle)))}
+{/snippet}
+
+{#snippet releaseStepper(target: MappingTarget, disabled: boolean)}
+  <OptionStepper label="ON RELEASE" value={target.attr_return ? "back" : "stay"}
+    options={RELEASE_OPTIONS} {disabled}
+    onchange={(value) => touchDraft((d) => (d.targets[selectedTargetIdx].attr_return = value === "back"))} />
+{/snippet}
+
+{#snippet nudgeModeButton(isList: boolean, min: number)}
+  <button
+    type="button"
+    role="switch"
+    aria-label="Nudge List"
+    aria-checked={isList}
+    class="curve-center-badge curve-center-btn"
+    class:is-list={isList}
+    title={isList ? "Switch to RANGE" : "Switch to LIST"}
+    onclick={() => setNudgeValues(isList ? undefined : [min])}
+  >
+    <span class="curve-rel-overlay" aria-hidden="true">
+      <span class="curve-rel-main">{isList ? "LIST" : "RANGE"}</span>
+    </span>
+  </button>
+{/snippet}
 
 <div class="ctrl-shell" class:show-detail={mobileView === "detail"}>
   <!-- LEFT PANEL: Unified 2-row Subnav (Mappings + Filter) & Compact Mapping Cards -->
@@ -2759,6 +2830,10 @@
                             {/if}
                           </button>
                         </div>
+                        {#if draft.source.type === "note" && draft.source.port !== 1}
+                          {@render mappingSwitch("NOTE THRU → DT2", Boolean(draft.source.note_thru),
+                            () => touchDraft((d) => (d.source.note_thru = !d.source.note_thru)))}
+                        {/if}
                       </div>
                     {/if}
                   </div>
@@ -2892,6 +2967,10 @@
                             {/if}
                           </button>
                         </div>
+                        {#if gt === "note" && !p01Gate}
+                          {@render mappingSwitch("NOTE THRU → DT2", Boolean(draft.source.gate_note_thru),
+                            () => touchDraft((d) => (d.source.gate_note_thru = !d.source.gate_note_thru)))}
+                        {/if}
                       </div>
                     {/if}
                   </div>
@@ -3239,6 +3318,23 @@
                                       })}
                                   />
                                 </div>
+                              {:else if activeMetaDef.id === "meta.snap_slot" && activeTarget.mode === "nudge"}
+                                <div class="source-quad">
+                                  {#if activeTarget.nudge_values}
+                                    <NudgeListEditor values={activeTarget.nudge_values} min={1} max={4}
+                                      formatValue={(value) => `S${value}`} onchange={setNudgeValues} />
+                                  {:else}
+                                    <NumberStepper label="MIN" value={activeTarget.min ?? 1} min={1} max={4}
+                                      onchange={(value) => touchDraft((d) => (d.targets[selectedTargetIdx].min = value))} />
+                                    <NumberStepper label="MAX" value={activeTarget.max ?? 4} min={1} max={4}
+                                      onchange={(value) => touchDraft((d) => (d.targets[selectedTargetIdx].max = value))} />
+                                    <NumberStepper label="NUDGE STEP" value={activeTarget.nudge_step ?? 1} min={1} max={3}
+                                      onchange={(value) => touchDraft((d) => (d.targets[selectedTargetIdx].nudge_step = value))} />
+                                  {/if}
+                                  {#if hasGate}{@render releaseStepper(activeTarget, false)}{/if}
+                                  {@render nudgeModeButton(Boolean(activeTarget.nudge_values), 1)}
+                                </div>
+                                {@render nudgeSwitches(activeTarget)}
                               {:else if activeMetaDef.id === "meta.arm" && activeTarget.mode === "set"}
                                 <div class="shaping-steppers">
                                   <OptionStepper
@@ -3308,7 +3404,7 @@
                                 activeTarget.mode === "glide"}
                               {@const showOnRelease =
                                 hasGate &&
-                                ["pickup", "absolute", "scale"].includes(
+                                ["pickup", "absolute", "scale", "nudge"].includes(
                                   activeTarget.mode,
                                 )}
                               {@const showEncStep =
@@ -3331,9 +3427,15 @@
 
                               {@const canToggleRangeRel =
                                 !isRelSource && activeTarget.mode !== "nudge"}
+                              {@const nudgePrecision = activeParamDef.nrpn_tx_steps ?? 1}
 
-                              <!-- 2x2 Shaping Quad + Centered Circular Curve / Relative Delta Button -->
                               <div class="source-quad">
+                                {#if showNudge && activeTarget.nudge_values}
+                                  <NudgeListEditor values={activeTarget.nudge_values} min={activeParamDef.min}
+                                    max={activeParamDef.max + 1 - 1 / nudgePrecision} precision={nudgePrecision}
+                                    formatValue={formatRangeDisplay} onchange={setNudgeValues} />
+                                  {#if showOnRelease}{@render releaseStepper(activeTarget, false)}{/if}
+                                {:else}
                                 <NumberStepper
                                   label={activeTarget.range_rel
                                     ? "dMIN"
@@ -3439,25 +3541,14 @@
                                           ].attr_beats = Number(val)),
                                       )}
                                   />
-                                {:else}
-                                  <OptionStepper
-                                    label="ON RELEASE"
-                                    value={activeTarget.attr_return
-                                      ? "back"
-                                      : "stay"}
-                                    options={RELEASE_OPTIONS}
-                                    disabled={!showOnRelease}
-                                    onchange={(val) =>
-                                      touchDraft(
-                                        (d) =>
-                                          (d.targets[
-                                            selectedTargetIdx
-                                          ].attr_return = val === "back"),
-                                      )}
-                                  />
+                                {:else if !showNudge || showOnRelease}
+                                  {@render releaseStepper(activeTarget, !showOnRelease)}
+                                {/if}
                                 {/if}
 
-                                {#if canToggleRangeRel}
+                                {#if showNudge}
+                                  {@render nudgeModeButton(Boolean(activeTarget.nudge_values), activeParamDef.min)}
+                                {:else if canToggleRangeRel}
                                   <button
                                     type="button"
                                     role="switch"
@@ -3637,59 +3728,7 @@
                                 </button>
                               {/if}
 
-                              {#if activeTarget.mode === "nudge"}
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={Boolean(
-                                    activeTarget.nudge_cycle,
-                                  )}
-                                  class="toggle-row"
-                                  class:on={Boolean(activeTarget.nudge_cycle)}
-                                  onclick={() =>
-                                    touchDraft(
-                                      (d) =>
-                                        (d.targets[
-                                          selectedTargetIdx
-                                        ].nudge_cycle =
-                                          !d.targets[selectedTargetIdx]
-                                            .nudge_cycle),
-                                    )}
-                                >
-                                  <span class="toggle-label">CYCLE WRAP</span>
-                                  <span
-                                    class="toggle-track"
-                                    class:on={Boolean(activeTarget.nudge_cycle)}
-                                    aria-hidden="true"
-                                  >
-                                    <span class="toggle-thumb"></span>
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={Boolean(activeTarget.invert)}
-                                  class="toggle-row"
-                                  class:on={Boolean(activeTarget.invert)}
-                                  onclick={() =>
-                                    touchDraft(
-                                      (d) =>
-                                        (d.targets[selectedTargetIdx].invert =
-                                          !d.targets[selectedTargetIdx].invert),
-                                    )}
-                                >
-                                  <span class="toggle-label">
-                                    DIRECTION: DOWN (−)
-                                  </span>
-                                  <span
-                                    class="toggle-track"
-                                    class:on={Boolean(activeTarget.invert)}
-                                    aria-hidden="true"
-                                  >
-                                    <span class="toggle-thumb"></span>
-                                  </span>
-                                </button>
-                              {/if}
+                              {#if showNudge}{@render nudgeSwitches(activeTarget)}{/if}
                             {/if}
                           </div>
                         </div>
@@ -5449,7 +5488,7 @@
     transform: translate(-50%, -50%) scale(0.95);
   }
 
-  .curve-center-btn.is-rel {
+  .curve-center-btn:is(.is-rel, .is-list) {
     border-color: var(--accent-cyan);
     box-shadow:
       0 0 0 6px var(--surface-panel),
@@ -5489,7 +5528,7 @@
     pointer-events: none;
   }
 
-  .curve-center-btn.is-rel .curve-rel-overlay {
+  .curve-center-btn:is(.is-rel, .is-list) .curve-rel-overlay {
     background: radial-gradient(
       circle,
       rgba(10, 34, 40, 0.78) 0%,
@@ -5506,7 +5545,7 @@
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   }
 
-  .curve-center-btn.is-rel .curve-rel-main {
+  .curve-center-btn:is(.is-rel, .is-list) .curve-rel-main {
     color: var(--accent-cyan);
   }
 

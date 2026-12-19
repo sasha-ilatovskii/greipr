@@ -12,8 +12,12 @@ local INTER_TRACK_GAP_MS = 30
 local DRAIN_QUIET_MS = 200
 local MAX_DRAIN_MS = 1500
 local TRACK_SYNC_DEBOUNCE_MS = 120
+local SAMPLE_CHANGE_DEBOUNCE_MS = 120
+local SAMPLE_SYNC_TIMEOUT_MS = 1000
 local POLL_FAIL_BACKOFF_MS = 1000
 local MIDI_BUSY_WINDOW_MS = 70
+local SAMPLE_BANK = "source.sample.bank"
+local SAMPLE_SLOT = "source.sample.slot"
 
 local function record_rtt(r, rtt_ms)
   if not r.sync_stats then return end
@@ -77,7 +81,8 @@ local function sync_gap_ready(r, now)
 end
 
 local function sync_queue_empty(q)
-  return not q or (not q.identify and not q.follow_up and not q.settings and not q.snapshot and not q.track_change)
+  return not q or (not q.identify and not q.follow_up and not q.settings and not q.snapshot and not q.track_change
+    and (not q.sample_changes or not next(q.sample_changes)))
 end
 
 local function start_identify(r)
@@ -136,6 +141,77 @@ end
 local function is_output_ch_auto(r)
   local pc = r and r.dt2_midi_config and r.dt2_midi_config.port_config
   return pc ~= nil and pc.output_ch == "auto"
+end
+
+function M.reset_sample_selections(r)
+  r.sample_selections = {}
+  r.sync_queue.sample_changes = nil
+end
+
+function M.invalidate_sample_selection(r, track)
+  if not track then
+    M.reset_sample_selections(r)
+    return
+  end
+  r.sample_selections[track] = nil
+  local jobs = r.sync_queue.sample_changes
+  if jobs then jobs[track], jobs.auto = nil, nil end
+  local job = r.pending_sync and r.pending_sync.sample_change
+  if job and (job.track == track or job.source == "auto") then job.cancelled = true end
+end
+
+function M.queue_sample_change(r, channel)
+  local tracks = r:tracks_for_channel(channel)
+  local on_auto_channel = channel == r.config.auto_channel
+  local port_config = r.dt2_midi_config and r.dt2_midi_config.port_config
+  local source
+  if on_auto_channel and (not port_config or is_output_ch_auto(r)) then
+    source = "auto"
+  elseif #tracks == 1 then
+    source = tracks[1]
+  else
+    return
+  end
+
+  local jobs = r.sync_queue.sample_changes or {}
+  r.sync_queue.sample_changes = jobs
+  jobs[source] = {
+    source = source,
+    channel = channel,
+    track = tonumber(source),
+    run_at = r.now_ms() + SAMPLE_CHANGE_DEBOUNCE_MS,
+    learn_session = r.learn.active and r.learn.dt2_session or nil,
+  }
+end
+
+local function dispatch_sample_change(r, now)
+  if r.pending_pc_settle_at or r.pending_pc_sync_at or r.boot_check_pending then return false end
+  local jobs = r.sync_queue.sample_changes
+  if not jobs then return false end
+  local job
+  for _, candidate in pairs(jobs) do
+    if candidate.run_at <= now and (not job or candidate.run_at < job.run_at) then job = candidate end
+  end
+  if not job then return false end
+  jobs[job.source] = nil
+
+  local track = job.track
+  local needed_keys
+  if track then
+    needed_keys = { [track .. ":" .. SAMPLE_BANK] = true, [track .. ":" .. SAMPLE_SLOT] = true }
+  end
+  r.pending_sync = {
+    kind = "dump",
+    request_type = track and r.sx.KIT_TRACK_SOUND_REQUEST or r.sx.PROJECT_SETTINGS_REQUEST,
+    expected_type = track and r.sx.KIT_TRACK_SOUND_RESPONSE or r.sx.PROJECT_SETTINGS_RESPONSE,
+    expected_slot = track and (track - 1) or 0,
+    needed_keys = needed_keys,
+    retries_left = 0,
+    silent = true,
+    sample_change = job,
+  }
+  M.dispatch_pending_sync(r, now)
+  return true
 end
 
 local function has_current_track_target(r)
@@ -251,11 +327,12 @@ end
 function M.dispatch_pending_sync(r, now)
   local p = r.pending_sync
   if not p then return end
+  p.sample_selections = p.sample_selections or r.sample_selections
   p.tx_at = now
   p.rx_started_at = nil
   p.last_rx_at = nil
   p.pending_retry = nil
-  p.expires_at = now + DUMP_STALL_MS
+  p.expires_at = now + (p.sample_change and SAMPLE_SYNC_TIMEOUT_MS or DUMP_STALL_MS)
   r.sync_pending_until = (p.silent) and 0 or p.expires_at
   if not p.silent and r.broadcast_sys_feedback then
     r:broadcast_sys_feedback("sys.syncing")
@@ -414,6 +491,8 @@ function M.check_timeouts(r)
       }
       M.dispatch_pending_sync(r, now)
       return
+    elseif dispatch_sample_change(r, now) then
+      return
     end
   end
 
@@ -472,6 +551,9 @@ function M.check_timeouts(r)
         M.fail_pending_sync(r, now, "Sync timeout", 1100, "sync_timeout")
         return
       end
+      if r.pending_sync.sample_change then
+        M.enter_draining(r, now, "sample_timeout")
+      end
       if not M.retry_pending_sync(r, now) then
         M.fail_pending_sync(r, now, "Sync timeout", 1100, "sync_timeout")
       end
@@ -515,9 +597,9 @@ function M.get_sysex_stream_spec(r, family, dump_type, slot)
     end
   end
 
-  -- Always capture all known parameters from incoming dumps into the sparse watch map
-  -- so `last_sync_pool` can instantaneously supply values when new mappings are added later.
-  local spec = r.sx.build_watch_map(dump_type, r.dt2.PARAMETERS, nil, track_hint)
+  -- General syncs cache all known parameters for newly added mappings.
+  local needed = pending and pending.sample_change and pending.needed_keys or nil
+  local spec = r.sx.build_watch_map(dump_type, r.dt2.PARAMETERS, needed, track_hint)
   if pending then
     if pending.kind == "dump" then
       pending.stream_spec = spec
@@ -538,6 +620,86 @@ function M.apply_settings_frame(r, frame)
   end
   r.dt2_midi_config = mcfg
   return true
+end
+
+local function sample_selection(values, track)
+  local bank = values[track .. ":" .. SAMPLE_BANK]
+  local slot = values[track .. ":" .. SAMPLE_SLOT]
+  if bank == nil or slot == nil then return nil end
+  return { bank = bank, slot = slot }
+end
+
+local function apply_sample_sync(r, pending, frame, now)
+  r.pending_sync = nil
+  r.last_sync_done_at = now
+
+  local job = pending.sample_change
+  local jobs = r.sync_queue.sample_changes
+  if job.cancelled or pending.sample_selections ~= r.sample_selections or (jobs and jobs[job.source]) then return end
+
+  if not job.track then
+    local midi = r.sx.extract_midi_channels_from_settings(frame)
+    local output = midi and midi.port_config and midi.port_config.output_ch
+    local track
+    if output == "auto" and job.channel == midi.auto_channel then
+      track = r.sx.extract_active_track_from_settings(frame)
+      job.on_auto = true
+    elseif output == "trk" then
+      for t, channel in ipairs(midi.track_channels) do
+        if channel == job.channel then
+          if track then return end
+          track = t
+        end
+      end
+    end
+    if not track then return end
+    local pattern = r.sx.extract_active_pattern_from_settings(frame)
+    if pattern ~= nil and r.current_pattern ~= nil and pattern ~= r.current_pattern then
+      M.reset_sample_selections(r)
+      r.nudge_cursors = {}
+    end
+    if pattern ~= nil then r.current_pattern = pattern end
+    if job.on_auto then
+      job.active_track_changed = r.active_track ~= track
+      r.active_track = track
+    end
+    job.track = track
+    job.run_at = now + INTER_DUMP_GAP_MS
+    r.sync_queue.sample_changes = r.sync_queue.sample_changes or {}
+    r.sync_queue.sample_changes[job.source] = job
+    return
+  end
+
+  local track = job.track
+  if job.on_auto and track ~= r.active_track then return end
+  local values = r.sx.extract_values_from_frame(frame, frame.params or r.dt2.PARAMETERS, pending.needed_keys)
+  local selection = values and sample_selection(values, track) or nil
+  local previous = r.sample_selections[track]
+  r.sample_selections[track] = selection
+  if not selection then return end
+
+  r:set_param_state(track .. ":" .. SAMPLE_BANK, selection.bank, true)
+  r:set_param_state(track .. ":" .. SAMPLE_SLOT, selection.slot, true)
+  if job.on_auto or (is_output_ch_auto(r) and track == r.active_track) then
+    r:set_param_state("AUTO:" .. SAMPLE_BANK, selection.bank, true)
+    r:set_param_state("AUTO:" .. SAMPLE_SLOT, selection.slot, true)
+  end
+  if job.active_track_changed then r:refresh_all_feedback() end
+
+  if previous and job.learn_session and job.learn_session == r.learn.dt2_session then
+    local bank_changed = previous.bank ~= selection.bank
+    local slot_changed = previous.slot ~= selection.slot
+    if bank_changed ~= slot_changed then
+      local parameter_id = bank_changed and SAMPLE_BANK or SAMPLE_SLOT
+      r:capture_dt2_target({
+        track = job.on_auto and "auto" or track,
+        parameter_id = parameter_id,
+        param = r.dt2.BY_ID[parameter_id],
+        value = bank_changed and selection.bank or selection.slot,
+      })
+    end
+  end
+  r.on_change(job.active_track_changed and "active_track_changed" or "dt2_cc")
 end
 
 function M.handle_sysex(r, frame)
@@ -601,6 +763,11 @@ function M.handle_sysex(r, frame)
     return
   end
 
+  if pending and pending.sample_change then
+    apply_sample_sync(r, pending, frame, now)
+    return
+  end
+
   local needed = pending and pending.needed_keys or nil
   if not needed and (#r.mappings > 0 or #(r.feedback_rules or {}) > 0) then
     needed = M.collect_sync_targets(r).needed_keys
@@ -621,6 +788,19 @@ function M.handle_sysex(r, frame)
     return
   end
 
+  if (not pending or pending.sample_selections == r.sample_selections)
+    and (is_track_sound or frame.type == r.sx.ACTIVE_KIT_RESPONSE or frame.type == r.sx.ACTIVE_PATTERN_KIT_RESPONSE) then
+    local first = is_track_sound and ((frame.slot or 0) + 1) or 1
+    local last = is_track_sound and first or 16
+    local jobs = r.sync_queue.sample_changes
+    for track = first, last do
+      -- Keep the selection from before a queued gesture so Learn can compare it with the short reply.
+      if not jobs or (not jobs[track] and not jobs.auto) then
+        r.sample_selections[track] = sample_selection(values, track)
+      end
+    end
+  end
+
   local count = 0
   local active_prefix = r.active_track and (tostring(r.active_track) .. ":") or nil
   local out_auto = is_output_ch_auto(r)
@@ -634,7 +814,7 @@ function M.handle_sysex(r, frame)
   end
 
   for key, val in pairs(values) do
-    local clamped = r.mc.clamp(r.mc.round(val), 0, 127)
+    local clamped = r:normalize_state_value(key, val)
     if pool then
       if (not is_merge_only) or pool[key] == nil then
         pool[key] = clamped
@@ -668,6 +848,10 @@ function M.handle_sysex(r, frame)
     if ap ~= nil then
       r.last_sync_slot = ap
       if r.pending_pc_settle_at == nil then
+        if r.current_pattern ~= nil and ap ~= r.current_pattern then
+          M.reset_sample_selections(r)
+          r.nudge_cursors = {}
+        end
         r.current_pattern = ap
       end
     end

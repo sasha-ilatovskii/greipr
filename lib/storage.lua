@@ -29,13 +29,13 @@ local PROFILE_YAML_OPTS = {
     _root = { "schema", "updated_at", "mappings", "feedback_rules", "snapshots", "snap_exclude" },
     mappings_item = { "id", "name", "enabled", "snap_include", "source", "targets" },
     source = {
-      "port", "type", "enc_fmt", "channel", "number", "mode",
-      "gate_type", "gate_port", "gate_channel", "gate_number", "gate_timeout_ms",
+      "port", "type", "enc_fmt", "channel", "number", "mode", "note_thru",
+      "gate_type", "gate_port", "gate_channel", "gate_number", "gate_timeout_ms", "gate_note_thru",
       "track", "parameter_id",
     },
     targets_item = {
       "track", "parameter_id", "mode", "min", "max", "range_rel", "curve", "invert",
-      "mom", "enc_scale", "nudge_step", "nudge_cycle", "attr_beats", "attr_return",
+      "mom", "enc_scale", "nudge_step", "nudge_cycle", "nudge_values", "attr_beats", "attr_return",
       "meta_arg", "meta_arg2",
     },
     feedback_rules_item = { "id", "name", "enabled", "source", "dests", "dest", "fb_mode", "min", "max", "out_val", "threshold", "invert" },

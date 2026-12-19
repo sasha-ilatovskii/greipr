@@ -606,8 +606,8 @@ local function render_ctrl_detail(nodes, snap, ctx)
     else
       local bot_focus = (param >= 6) and (param - 5) or 0
       render_quad(nodes, ctx.shp_cells, bot_focus, {
-        curve_info = ctx.curve_info,
-        text = ctx.curve_info and nil or "",
+        curve_info = not ctx.nudge and ctx.curve_info or nil,
+        text = ctx.nudge and (ctx.nudge_list and "LIST" or "RNG") or "",
       }, { shift = shift, y_top = 65, y_bot = 105 })
     end
 
@@ -666,17 +666,27 @@ local function render_ctrl_detail(nodes, snap, ctx)
       txt(nodes, 1, 125, "H2:SRC", 8, "left")
       txt(nodes, 63, 125, "H1:SHIFT", shf_lvl, "right")
     else
-      txt(nodes, 1, 117, "E2:PAR", 5, "left")
+      if param == 10 and ctx.nudge_release then
+        txt(nodes, 1, 117, "E3:" .. ctx.nudge_release, 10, "left")
+      else
+        txt(nodes, 1, 117, "E2:PAR", 5, "left")
+      end
       if param == 5 then
         local lrn_on = (tab == 1 and is_lrn_src) or (tab == 2 and is_lrn_dst)
         txt(nodes, 63, 117, lrn_on and "K3:STOP" or "K3:LRN", 11, "right")
       elseif param == 10 then
         if tab == 1 then
           txt(nodes, 63, 117, is_lrn_gate and "K3:STOP" or "K3:LRN", 11, "right")
+        elseif ctx.nudge then
+          txt(nodes, 63, 117, ctx.nudge_list and "K3:RNG" or "K3:LIST", 11, "right")
         else
           local rel = (ctx.curve_info and ctx.curve_info.range_rel) == true
           txt(nodes, 63, 117, rel and "K3:ABS" or "K3:REL", 11, "right")
         end
+      elseif ctx.note_thru_focus then
+        txt(nodes, 63, 117, ctx.note_thru_focus == "ON" and "K3:THRU-" or "K3:THRU+", 11, "right")
+      elseif ctx.nudge_list and param == 7 then
+        txt(nodes, 63, 117, "E3:STEP", 9, "right")
       else
         txt(nodes, 63, 117, "E3:VAL", 9, "right")
       end

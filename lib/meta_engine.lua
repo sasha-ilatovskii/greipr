@@ -252,6 +252,14 @@ function M.normalize_target(t)
   elseif def.id == "meta.snap_slot" then
     local n = tonumber(t.meta_arg)
     t.meta_arg = (n and n >= 1 and n <= 4) and math.floor(n) or def.default_arg
+    for i, value in ipairs(t.nudge_values or {}) do
+      t.nudge_values[i] = clamp_int(value, 1, 4)
+    end
+    if t.mode == "nudge" then
+      t.min = clamp_int(tonumber(t.min) or 1, 1, 4)
+      t.max = clamp_int(tonumber(t.max) or 4, 1, 4)
+      t.attr_return = t.attr_return == true
+    end
   elseif def.id == "meta.arm" then
     if t.meta_arg ~= "arm" and t.meta_arg ~= "safe" then
       t.meta_arg = def.default_arg
@@ -276,6 +284,7 @@ function M.normalize_target(t)
     end
     t.curve = t.curve or "linear"
   end
+  if def.id ~= "meta.snap_slot" then t.nudge_values = nil end
   return t
 end
 
@@ -478,15 +487,15 @@ function M.route_target(r, mapping, target, idx, event)
         if not rel_fmt then r.button_held[pkey] = true end
         local cur = clamp_int(r.active_snap_slot or 1, 1, 4)
         local step = clamp_int(tonumber(target.nudge_step) or 1, 1, 3)
-        local dir = target.invert and -1 or 1
-        if rel_fmt and rel_delta < 0 then dir = -dir end
-        local nxt
-        if target.nudge_cycle == true then
-          nxt = 1 + (((cur - 1) + dir * step) % 4)
+        local backwards = rel_fmt ~= nil and rel_delta < 0
+        local nxt, cursor
+        if target.nudge_values then
+          nxt, cursor = r:nudge_list_value(target, cur, backwards)
         else
-          nxt = clamp_int(cur + dir * step, 1, 4)
+          nxt = r.mc.nudge_value(cur, target.min or 1, target.max or 4, step, backwards, target.nudge_cycle == true)
         end
         r:set_active_snap_slot(nxt)
+        if cursor then r.nudge_cursors[cursor.key] = cursor end
         r:emit_meta_event(def.id, "SLOT S" .. nxt, true, true)
         return true
       elseif is_release then

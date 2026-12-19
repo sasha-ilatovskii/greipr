@@ -13,6 +13,7 @@ function M.clear_mapping_runtime(r, m)
     r.enc_accum[k] = nil
     r.button_held[k] = nil
     r.momentary_prev[k] = nil
+    r.nudge_gate_origins[k] = nil
     if r.meta_prev then r.meta_prev[k] = nil end
     r.attractor_state[k] = nil
     r.last_ctrl_norm[k] = nil
@@ -60,6 +61,49 @@ function M.disarm_pickups_for(r, key, except_pkey)
   end
 end
 
+local function capture_gate_start(r, mapping, capture_range)
+  for idx, target in ipairs(mapping.targets or {}) do
+    local pkey = (idx == 1) and mapping.id or (tostring(mapping.id) .. ":" .. tostring(idx))
+    local nudge = (target.mode or mapping.source.mode) == "nudge"
+    local sys_slot = nudge and target.parameter_id == "meta.snap_slot"
+    local key = r:state_key(target)
+    local value = sys_slot and r.active_snap_slot or (key and r.param_state[key])
+    local cursor_key = nudge and r:nudge_target_key(target)
+    if value == nil and cursor_key then value = r.param_state[cursor_key] end
+    if value ~= nil and (target.attr_return == true or (not nudge and target.mom == true)) then
+      r.momentary_prev[pkey] = value
+      if nudge then
+        local track = (target.track == "auto" or target.track == "current") and r.active_track or target.track
+        r.nudge_gate_origins[pkey] = {
+          key = cursor_key,
+          cursor = r.nudge_cursors[cursor_key],
+          target = { track = track, parameter_id = target.parameter_id },
+          sys_slot = sys_slot,
+          pattern = r.current_pattern,
+        }
+      end
+    end
+    if capture_range and target.range_rel == true and value ~= nil then
+      r.rel_base[pkey] = value
+    end
+  end
+end
+
+local function restore_nudge_gate(r, target, origin, previous_value, source, pkey)
+  local restored
+  if origin.sys_slot then
+    restored = r:set_active_snap_slot(previous_value)
+    r:emit_meta_event(target.parameter_id, "SLOT S" .. restored, true, true)
+  elseif r.config.armed and (origin.pattern == nil or origin.pattern == r.current_pattern) then
+    local dest = r:nudge_target_key(target) == origin.key and target or origin.target
+    restored = r:send_target(dest, previous_value, source, pkey)
+  end
+  if restored == nil then return false end
+  local cursor = origin.cursor
+  r.nudge_cursors[origin.key] = cursor and cursor.value == restored and cursor or nil
+  return true
+end
+
 local function close_gate_for_mapping(r, mapping, now)
   local changed = false
   for idx, target in ipairs(mapping.targets or {}) do
@@ -67,8 +111,18 @@ local function close_gate_for_mapping(r, mapping, now)
     if r.pickup_state then r.pickup_state[pkey] = nil end
     if r.scale_state then r.scale_state[pkey] = nil end
     if r.rel_base then r.rel_base[pkey] = nil end
+    local nudge = (target.mode or mapping.source.mode) == "nudge"
+    local origin = r.nudge_gate_origins[pkey]
+    r.nudge_gate_origins[pkey] = nil
     local ast = r.attractor_state and r.attractor_state[pkey]
-    if ast then
+    if nudge then
+      local previous_value = r.momentary_prev[pkey]
+      r.momentary_prev[pkey] = nil
+      r.button_held[pkey] = nil
+      if origin and previous_value ~= nil and target.attr_return == true then
+        if restore_nudge_gate(r, target, origin, previous_value, mapping.source, pkey) then changed = true end
+      end
+    elseif ast then
       ast.latched = false
       if r.momentary_prev then r.momentary_prev[pkey] = nil end
       if target.attr_return == true then
@@ -118,6 +172,7 @@ function M.on_pattern_change(r, from_slot, to_slot)
   if from_slot ~= nil and to_slot ~= nil and from_slot == to_slot then
     return 0
   end
+  r.nudge_cursors = {}
   r.pending_pattern_rollbacks = r.pending_pattern_rollbacks or {}
   local deferred = 0
 
@@ -161,7 +216,8 @@ function M.on_pattern_change(r, from_slot, to_slot)
           if r.momentary_prev then r.momentary_prev[pkey] = nil end
         elseif prev ~= nil then
           if gate_held or (r.button_held and r.button_held[pkey]) then
-            record_deferred(target, prev)
+            local origin = r.nudge_gate_origins[pkey]
+            record_deferred(origin and origin.target or target, prev)
           end
           r.momentary_prev[pkey] = nil
         end
@@ -174,6 +230,7 @@ function M.on_pattern_change(r, from_slot, to_slot)
     if r.touch_gate_held then r.touch_gate_held[m.id] = nil end
     if r.gate_deadlines then r.gate_deadlines[m.id] = nil end
   end
+  r.nudge_gate_origins = {}
 
   if r.attractor_state then
     for pkey, ast in pairs(r.attractor_state) do
@@ -222,6 +279,11 @@ function M.flush_pending_pattern_rollbacks(r, slot)
   return sent
 end
 
+local function nudge_target(r, target, anchor, lo, hi, backwards, steps)
+  if target.nudge_values then return r:nudge_list_value(target, anchor, backwards) end
+  return r.mc.nudge_value(anchor, lo, hi, target.nudge_step or 1, backwards, target.nudge_cycle == true, steps)
+end
+
 function M.route_mapping(r, mapping, event)
   local mc = r.mc
   local recorded_mru = false
@@ -245,17 +307,7 @@ function M.route_mapping(r, mapping, event)
         r.gate_deadlines[mapping.id] = nil
       end
       if is_press and not was_held then
-        for idx, target in ipairs(mapping.targets or {}) do
-          local pkey = (idx == 1) and mapping.id or (tostring(mapping.id) .. ":" .. tostring(idx))
-          local key = r:state_key(target)
-          local av = key and r.param_state[key] or nil
-          if (target.mom == true or target.attr_return == true) and av ~= nil and r.momentary_prev then
-            r.momentary_prev[pkey] = av
-          end
-          if target.range_rel == true and av ~= nil and r.rel_base then
-            r.rel_base[pkey] = av
-          end
-        end
+        capture_gate_start(r, mapping, true)
       elseif (not is_press) and was_held then
         close_gate_for_mapping(r, mapping, now)
       end
@@ -278,14 +330,7 @@ function M.route_mapping(r, mapping, event)
       r.gate_deadlines[mapping.id] = { mapping = mapping, deadline = now + tmo }
     end
     if not was_held then
-      for idx, target in ipairs(mapping.targets or {}) do
-        local pkey = (idx == 1) and mapping.id or (tostring(mapping.id) .. ":" .. tostring(idx))
-        local key = r:state_key(target)
-        local av = key and r.param_state[key] or nil
-        if (target.mom == true or target.attr_return == true) and av ~= nil and r.momentary_prev then
-          r.momentary_prev[pkey] = av
-        end
-      end
+      capture_gate_start(r, mapping, false)
     end
   end
   for idx, target in ipairs(mapping.targets) do
@@ -305,12 +350,15 @@ function M.route_mapping(r, mapping, event)
     r.last_ctrl_norm[pkey] = (not is_rel) and event.normalized or nil
     local key = r:state_key(target)
     local out_val = nil
+    local nudge_cursor
     local waiting_pickup = false
     local scaling_hold = false
     local anchor_val = r.param_state[key]
 
     local param_def = r.dt2.BY_ID[target.parameter_id]
+    local steps = r:target_substeps(param_def)
     local pmin, pmax = r.dt2.domain(param_def)
+    local _, output_max = r.dt2.domain(param_def, steps > 1)
     local is_rel_range = (target.range_rel == true) and (not is_rel) and (mode ~= "nudge")
     local lo, hi
     if is_rel_range then
@@ -328,6 +376,7 @@ function M.route_mapping(r, mapping, event)
     else
       lo = mc.clamp(tonumber(target.min) or pmin, pmin, pmax)
       hi = mc.clamp(tonumber(target.max) or pmax, pmin, pmax)
+      lo, hi = r:mapping_output_range(param_def, lo, hi)
     end
     local eff_target = { min = lo, max = hi, curve = target.curve, invert = target.invert }
 
@@ -342,38 +391,30 @@ function M.route_mapping(r, mapping, event)
         end
       elseif mode == "nudge" then
         if delta ~= 0 then
-          local neg = (delta < 0)
-          if target.invert then neg = not neg end
-          out_val = mc.nudge_value(
-            anchor_val,
-            lo,
-            hi,
-            target.nudge_step or 1,
-            neg,
-            target.nudge_cycle == true
-          )
+          out_val, nudge_cursor = nudge_target(r, target, anchor_val, lo, hi, delta < 0, steps)
         end
       else
         local current = anchor_val
         if current == nil and r.config.rel_fallback == "center" then
-          current = math.floor((pmin + pmax) / 2)
+          current = steps > 1 and mc.round((pmin + output_max) / 2) or math.floor((pmin + pmax) / 2)
           r.param_state[key] = current
         end
         if current ~= nil and delta ~= 0 then
           local dir = target.invert and -1 or 1
           local scale = tonumber(target.enc_scale) or 1
           local acc = (r.enc_accum[pkey] or 0) + (delta * dir * scale)
-          local step_int = (acc >= 0) and math.floor(acc) or math.ceil(acc)
-          r.enc_accum[pkey] = acc - step_int
-          if step_int ~= 0 then
+          local ticks = acc * steps
+          local step = ((ticks >= 0) and math.floor(ticks) or math.ceil(ticks)) / steps
+          r.enc_accum[pkey] = acc - step
+          if step ~= 0 then
             local rlo, rhi = math.min(lo, hi), math.max(lo, hi)
-            out_val = mc.clamp(current + step_int, rlo, rhi)
+            out_val = mc.clamp(current + step, rlo, rhi)
           end
         end
       end
     elseif (mode == "glide" or mode == "attractor") and has_gate and mapping.source.type ~= "note" then
       local now = r.now_ms()
-      local goal = mc.clamp(mc.target_value(event.normalized, eff_target), pmin, pmax)
+      local goal = mc.clamp(mc.target_value(event.normalized, eff_target, steps), pmin, output_max)
       local ast = r.attractor_state[pkey]
       if ast and ast.latched then
         out_val = goal
@@ -426,8 +467,8 @@ function M.route_mapping(r, mapping, event)
         scaling_hold = true
       end
     elseif mc.is_button_mode(mode) then
-      local on_val = mc.clamp(target.invert and lo or hi, pmin, pmax)
-      local off_val = mc.clamp(target.invert and hi or lo, pmin, pmax)
+      local on_val = mc.clamp(target.invert and lo or hi, pmin, output_max)
+      local off_val = mc.clamp(target.invert and hi or lo, pmin, output_max)
       local is_note = (event.type == "note" or event.type == "noteoff")
       local is_press = is_note and (event.type == "note") or ((not is_note) and (event.value or 0) > 0)
       local is_release = is_note and (event.type == "noteoff") or ((not is_note) and (event.value or 0) == 0)
@@ -461,7 +502,7 @@ function M.route_mapping(r, mapping, event)
           r.last_ctrl_norm[pkey] = nil
           if is_press and (is_note or not r.button_held[pkey]) then
             r.button_held[pkey] = true
-            out_val = mc.clamp(math.floor(hi + 0.5), pmin, pmax)
+            out_val = mc.clamp(mc.quantize(hi, steps), pmin, output_max)
           elseif is_release then
             r.button_held[pkey] = false
           end
@@ -470,19 +511,12 @@ function M.route_mapping(r, mapping, event)
         r.last_ctrl_norm[pkey] = nil
         if is_press and (is_note or not r.button_held[pkey]) then
           r.button_held[pkey] = true
-          out_val = mc.nudge_value(
-            anchor_val,
-            lo,
-            hi,
-            target.nudge_step or 1,
-            target.invert == true,
-            target.nudge_cycle == true
-          )
+          out_val, nudge_cursor = nudge_target(r, target, anchor_val, lo, hi, false, steps)
         elseif is_release then
           r.button_held[pkey] = false
         end
       elseif mode == "glide" or mode == "attractor" then
-        local goal = mc.clamp(math.floor(hi + 0.5), pmin, pmax)
+        local goal = mc.clamp(mc.quantize(hi, steps), pmin, output_max)
         local now = r.now_ms()
         if is_press then
           if not r.button_held[pkey] then
@@ -562,7 +596,7 @@ function M.route_mapping(r, mapping, event)
         local anc_eff = (anchor_val ~= nil and hi ~= lo) and mc.clamp((anchor_val - lo) / (hi - lo), 0, 1) or nil
         local out_eff, ss = mc.scale_step(phys_eff, r.scale_state[pkey], anc_eff)
         r.scale_state[pkey] = ss
-        local candidate = mc.round(lo + out_eff * (hi - lo))
+        local candidate = mc.quantize(lo + out_eff * (hi - lo), steps)
         if ss.armed or anchor_val == nil or candidate ~= anchor_val then
           out_val = candidate
         else
@@ -581,11 +615,11 @@ function M.route_mapping(r, mapping, event)
         if ps.armed or anchor_val == nil then
           ps.armed = true
           ps.last_norm = event.normalized
-          out_val = mc.target_value(event.normalized, eff_target)
+          out_val = mc.target_value(event.normalized, eff_target, steps)
         else
-          local cand = mc.target_value(event.normalized, eff_target)
+          local cand = mc.target_value(event.normalized, eff_target, steps)
           local prev_norm = ps.last_norm or event.normalized
-          local prev_cand = mc.target_value(prev_norm, eff_target)
+          local prev_cand = mc.target_value(prev_norm, eff_target, steps)
           local tol = (pmax - pmin >= 4) and 1 or 0
           local crossed = math.abs(cand - anchor_val) <= tol
             or ((prev_cand - anchor_val) * (cand - anchor_val) <= 0)
@@ -600,15 +634,16 @@ function M.route_mapping(r, mapping, event)
       end
     else
       if event.type ~= "noteoff" then
-        out_val = mc.target_value(event.normalized, eff_target)
+        out_val = mc.target_value(event.normalized, eff_target, steps)
       end
     end
 
     local param = param_def
     if out_val ~= nil then
-      out_val = mc.clamp(out_val, pmin, pmax)
+      out_val = mc.clamp(out_val, pmin, output_max)
       local sent = r:send_target(target, out_val, mapping.source, pkey)
       if sent ~= nil then
+        if nudge_cursor and r.config.armed then r.nudge_cursors[nudge_cursor.key] = nudge_cursor end
         if not recorded_mru then
           r:record_mru(mapping.id, r.dt2.normalize(param, sent))
           recorded_mru = true
@@ -696,7 +731,8 @@ function M.tick_attractors(r)
         ast.progress = math.min(1, (ast.progress or 0) + (dt / seg_ms))
       end
 
-      local next_v = r.mc.glide_value(ast.start_val, ast.goal_val, ast.progress, ast.target.curve)
+      local steps = r:target_substeps(pdef)
+      local next_v = r.mc.glide_value(ast.start_val, ast.goal_val, ast.progress, ast.target.curve, steps)
       if next_v ~= ast.last_sent or (ast.progress >= 1 and ast.last_sent ~= ast.goal_val) then
         if ast.progress >= 1 then next_v = ast.goal_val end
         local sent = r:send_target(ast.target, next_v, ast.mapping.source, ast.pkey)
