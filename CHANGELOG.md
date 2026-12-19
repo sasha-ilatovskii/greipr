@@ -2,6 +2,13 @@
 
 All notable changes to Greipr are documented in this file.
 
+## [v0.7.1] - 2026-12-19
+
+### Fixes
+
+- **pwa:** Reload open clients when an update activates
+- **web:** Keep visible LIVE mappings in place
+
 ## [v0.7.0] - 2026-12-19
 
 ### Features

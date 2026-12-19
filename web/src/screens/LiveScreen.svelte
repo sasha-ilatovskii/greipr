@@ -13,6 +13,7 @@
     shortParamCode,
     shortSectionCode,
   } from "@/utils/paramCodes";
+  import { reconcileLiveMruIds } from "@/utils/liveMru";
   import type {
     MruEntry,
     SnapshotSlotEntry,
@@ -30,13 +31,37 @@
   const activeSlot = $derived(snap?.active_snap_slot ?? 1);
   const armed = $derived(snap?.config.armed ?? true);
   const snapRecall = $derived(snap?.last_snap_recall ?? null);
+  let liveMruIds = $state<number[]>([]);
+  $effect(() => {
+    const next = reconcileLiveMruIds(liveMruIds, snap?.mru ?? []);
+    if (
+      next.length !== liveMruIds.length ||
+      next.some((id, idx) => id !== liveMruIds[idx])
+    ) {
+      liveMruIds = next;
+    }
+  });
+  const orderedMru = $derived.by<MruEntry[]>(() => {
+    const byId = new Map((snap?.mru ?? []).map((item) => [item.mapping_id, item]));
+    return liveMruIds.flatMap((id) => {
+      const item = byId.get(id);
+      return item ? [item] : [];
+    });
+  });
   const triggeredMru = $derived(
-    (snap?.mru ?? []).filter((item) => item.last_hit_ms > 0).slice(0, 4),
+    orderedMru.filter((item) => item.last_hit_ms > 0),
   );
   const liveMru = $derived(
-    snapRecall !== null ? triggeredMru : (snap?.mru ?? []).slice(0, 4),
+    snapRecall !== null ? triggeredMru : orderedMru,
   );
-  const topMru = $derived(liveMru[0] ?? null);
+  const latestTriggeredId = $derived(
+    (snap?.mru ?? []).find((item) => item.last_hit_ms > 0)?.mapping_id ?? null,
+  );
+  const topMru = $derived(
+    (snap?.mru ?? []).find((item) => item.mapping_id === latestTriggeredId) ??
+      liveMru[0] ??
+      null,
+  );
 
   // Per-slot inspector subview (1..4, or null for main LIVE stage)
   let inspectSlot = $state<number | null>(null);
@@ -855,8 +880,9 @@
           </div>
         {:else if liveMru.length > 0}
           <div class="mru-hud" aria-label="Recent triggered mappings">
-            {#each liveMru as item, idx (item.mapping_id)}
-              {@const isLatest = idx === 0 && item.last_hit_ms > 0}
+            {#each liveMru as item (item.mapping_id)}
+              {@const isLatest =
+                item.mapping_id === latestTriggeredId && item.last_hit_ms > 0}
               {@const srcBar = barGeom(item.source_norm, false)}
               {@const targets =
                 item.targets && item.targets.length > 0
