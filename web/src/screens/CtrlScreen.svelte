@@ -924,20 +924,65 @@
     selectedTargetIdx = clamped;
   }
 
+  function trackCodeFor(trk: TrackRef): string {
+    if (trk === "fx") return "GFX";
+    if (trk === "current") return "CUR";
+    if (trk === "auto") return "AUT";
+    if (trk === "sys") return "SYS";
+    const n = Number(trk);
+    const lbls = catalog?.device?.track_labels;
+    if (Number.isFinite(n) && n >= 1 && lbls && lbls[n - 1]) return lbls[n - 1];
+    return `T${pad2(n)}`;
+  }
+
+  function trackLabelFor(trk: TrackRef): string {
+    if (trk === "fx") return "Global FX";
+    if (trk === "current") return "Active Track";
+    if (trk === "auto") return "Auto Ch";
+    if (trk === "sys") return "System";
+    const n = Number(trk);
+    const lbls = catalog?.device?.track_long_labels;
+    if (Number.isFinite(n) && n >= 1 && lbls && lbls[n - 1]) return lbls[n - 1];
+    return `Track ${trk}`;
+  }
+
+  function isMidiTrackNum(trk: TrackRef): boolean {
+    const n = Number(trk);
+    const audioTracks = catalog?.device?.audio_tracks ?? 16;
+    return Number.isFinite(n) && n > audioTracks;
+  }
+
+  function sectionsForTrack(trk: TrackRef) {
+    if (!catalog) return [];
+    if (trk === "fx") return catalog.dt2_sections.filter((s) => s.is_fx);
+    if (trk === "auto" || trk === "current") {
+      return catalog.dt2_sections.filter((s) => !s.is_fx);
+    }
+    if (isMidiTrackNum(trk)) {
+      return catalog.dt2_sections.filter(
+        (s) => !s.is_fx && (s.track_kind === "midi" || s.track_kind === "both"),
+      );
+    }
+    return catalog.dt2_sections.filter((s) => !s.is_fx && s.track_kind !== "midi");
+  }
+
+  function paramsForSectionAndTrack(sec: { params: Dt2ParamDef[] }, trk: TrackRef) {
+    if (trk === "fx" || trk === "auto" || trk === "current" || trk === "sys" || trk === "") {
+      return sec.params;
+    }
+    if (isMidiTrackNum(trk)) {
+      return sec.params.filter((p) => p.track_kind === "midi" || p.track_kind === "both");
+    }
+    return sec.params.filter((p) => p.track_kind !== "midi");
+  }
+
   function formatDestLabelShort(t: MappingTarget): string {
     if (!t.track || !t.parameter_id) return "UNASSIGNED";
     if (t.track === "sys") {
       const ma = catalog?.meta_actions.find((a) => a.id === t.parameter_id);
       return `SYS:${shortParamCode(t.parameter_id, ma?.short)}`;
     }
-    const trk =
-      t.track === "fx"
-        ? "GFX"
-        : t.track === "current"
-          ? "CUR"
-          : t.track === "auto"
-            ? "AUT"
-            : `T${pad2(Number(t.track))}`;
+    const trk = trackCodeFor(t.track);
     const p = paramById.get(t.parameter_id);
     const sec = shortSectionCode(p?.section);
     const par = shortParamCode(t.parameter_id, p?.short);
@@ -950,14 +995,7 @@
       const ma = catalog?.meta_actions.find((a) => a.id === t.parameter_id);
       return `SYS — ${fullParamLabel(t.parameter_id, ma?.label)}`;
     }
-    const trk =
-      t.track === "fx"
-        ? "Global FX"
-        : t.track === "current"
-          ? "Active Track"
-          : t.track === "auto"
-            ? "Auto Ch"
-            : `Track ${t.track}`;
+    const trk = trackLabelFor(t.track);
     const p = paramById.get(t.parameter_id);
     return p
       ? `${trk} — ${fullSectionLabel(p.section)}: ${fullParamLabel(p.id, p.label)}`
@@ -1055,10 +1093,20 @@
           t.parameter_id = fxSec.params[0].id;
           syncTargetDomain(t);
         }
-      } else if (newTrack !== "fx" && (wasFx || wasSys || wasEmpty)) {
-        t.parameter_id = "filter.frequency";
-        t.mode = validModesFor(d.source, t)[0];
-        syncTargetDomain(t);
+      } else if (newTrack !== "fx") {
+        const secs = sectionsForTrack(newTrack);
+        const curAllowed = secs.some((s) =>
+          paramsForSectionAndTrack(s, newTrack).some((p) => p.id === t.parameter_id),
+        );
+        if (wasFx || wasSys || wasEmpty || !curAllowed) {
+          t.parameter_id = isMidiTrackNum(newTrack)
+            ? (catalog.dt2_sections
+                .find((s) => s.id === "MIDI CC")
+                ?.params[0]?.id ?? "lfo1.speed")
+            : "filter.frequency";
+          t.mode = validModesFor(d.source, t)[0];
+          syncTargetDomain(t);
+        }
       }
     });
   }
@@ -1200,14 +1248,7 @@
     const p = paramById.get(t.parameter_id);
     const secCode = shortSectionCode(p?.section);
     const parCode = shortParamCode(t.parameter_id, p?.short);
-    const trkCode =
-      t.track === "fx"
-        ? "GFX"
-        : t.track === "current"
-          ? "CUR"
-          : t.track === "auto"
-            ? "AUT"
-            : `T${pad2(Number(t.track))}`;
+    const trkCode = trackCodeFor(t.track);
     return `${trkCode}:${secCode}:${parCode}`;
   }
 
@@ -1696,18 +1737,23 @@
     value: String(cc), code: pad2(cc), label: `CC ${cc}`,
   })));
 
-  const DEST_TRACK_OPTIONS: SelectOption[] = [
-    { value: "", code: "----", label: "Unassigned (Select or LEARN DST)" },
-    { value: "current", code: "CUR", label: "Active Track (Current)" },
-    { value: "auto", code: "AUT", label: "Auto Channel" },
-    { value: "fx", code: "GFX", label: "Global FX Channel" },
-    { value: "sys", code: "SYS", label: "System Meta Action" },
-    ...Array.from({ length: 16 }, (_, i) => ({
-      value: String(i + 1),
-      code: `T${pad2(i + 1)}`,
-      label: `Track ${i + 1}`,
-    })),
-  ];
+  const DEST_TRACK_OPTIONS = $derived.by<SelectOption[]>(() => {
+    const total = catalog?.device?.total_tracks ?? 16;
+    const codes = catalog?.device?.track_labels;
+    const labels = catalog?.device?.track_long_labels;
+    return [
+      { value: "", code: "----", label: "Unassigned (Select or LEARN DST)" },
+      { value: "current", code: "CUR", label: "Active Track (Current)" },
+      { value: "auto", code: "AUT", label: "Auto Channel" },
+      { value: "fx", code: "GFX", label: "Global FX Channel" },
+      { value: "sys", code: "SYS", label: "System Meta Action" },
+      ...Array.from({ length: total }, (_, i) => ({
+        value: String(i + 1),
+        code: codes?.[i] ?? `T${pad2(i + 1)}`,
+        label: labels?.[i] ?? `Track ${i + 1}`,
+      })),
+    ];
+  });
 
   const MODE_FULL_LABELS: Record<string, string> = {
     pickup: "Pickup (Soft Takeover)",
@@ -1782,8 +1828,7 @@
 
   const eligibleSections = $derived.by(() => {
     if (!catalog || !activeTarget) return [];
-    const wantFx = activeTarget.track === "fx";
-    return catalog.dt2_sections.filter((s) => s.is_fx === wantFx);
+    return sectionsForTrack(activeTarget.track);
   });
 
   const activeSectionDef = $derived.by(() => {
@@ -1828,7 +1873,7 @@
     }
     const sec = activeSectionDef;
     if (!sec) return [{ value: "", code: "---", label: "No Parameters" }];
-    return sec.params.map((p) => ({
+    return paramsForSectionAndTrack(sec, activeTarget.track).map((p) => ({
       value: p.id,
       code: shortParamCode(p.id, p.short),
       label: `${fullParamLabel(p.id, p.label)} (CC ${p.cc})`,

@@ -65,7 +65,8 @@ local STNG_STARTUP_MODES = { "needed", "always", "off" }
 local STNG_REL_FALLBACKS = { "center", "wait" }
 local STNG_POLL_MODES = { "off", "1/4", "1/8", "1/16" }
 local STNG_DT2_SEND_MODES = { "cc", "hybrid" }
-local STNG_COL_COUNT = 6
+local STNG_DEVICES = { "dt2", "dt1" }
+local STNG_COL_COUNT = 7
 
 local function clamp_int(v, lo, hi)
   if v < lo then return lo end
@@ -666,7 +667,8 @@ function Model:refresh_profiles(keep_name, preserve_idx)
       self:show_toast("IMPORTED " .. tostring(imported[1]))
     end
   end
-  local list = self.storage.list_profiles(st.prfl_sort or "date_desc")
+  local dev_id = (self.router and self.router.config and self.router.config.device) or "dt2"
+  local list = self.storage.list_profiles(st.prfl_sort or "date_desc", dev_id)
   st.prfl_list = list
   local vis = self:prfl_visible_list()
   local max_idx = #vis + 1
@@ -971,7 +973,8 @@ end
 function Model:save_ctrl_draft()
   local draft = self.ctrl_draft
   if not draft then return nil end
-  if self.mc.p01_source_error(draft.source) then
+  local p01_ccs = self.router and self.router.device and self.router.device.p01_source_ccs
+  if self.mc.p01_source_error(draft.source, p01_ccs) then
     self:show_toast("P01: NOTE OR CC")
     return nil
   end
@@ -1287,7 +1290,7 @@ function Model:build_ctrl_footer(m, tab, dst_idx, param, learn_side, cells)
       return { kind = "slider", title = "MIDI CHANNEL", value_text = tostring(v), min_text = "1", max_text = "16", norm = (v - 1) / 15 }
     elseif param == 4 then
       if tonumber(src.port) == 1 and src_type == "cc" then
-        local ccs = self.mc.P01_SOURCE_CCS
+        local ccs = (self.router and self.router.device and self.router.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
         return { kind = "options", title = "P01 CC", items = catalog.build_mapped_labels(ccs, {}), cursor = list_window_index(ccs, tonumber(src.number)) }
       end
       local hi = (src_type == "nrpn") and 16383 or 127
@@ -1311,7 +1314,7 @@ function Model:build_ctrl_footer(m, tab, dst_idx, param, learn_side, cells)
       return { kind = "slider", title = "GATE CHANNEL", value_text = tostring(v), min_text = "1", max_text = "16", norm = (v - 1) / 15 }
     elseif param == 4 then
       if tonumber(src.gate_port or src.port) == 1 and src.gate_type ~= "note" then
-        local ccs = self.mc.P01_SOURCE_CCS
+        local ccs = (self.router and self.router.device and self.router.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
         return { kind = "options", title = "P01 GATE CC", items = catalog.build_mapped_labels(ccs, {}), cursor = list_window_index(ccs, tonumber(src.gate_number)) }
       end
       local v = clamp_int(tonumber(src.gate_number) or 0, 0, 127)
@@ -1319,8 +1322,9 @@ function Model:build_ctrl_footer(m, tab, dst_idx, param, learn_side, cells)
     end
   elseif tab == 3 and t then
     if param == 1 then
+      local trk_labels = catalog.trk_labels_for(self.router and self.router.device)
       local idx = list_window_index(catalog.TRK_OPTS, t.track or 1)
-      local lbl = is_meta and "SYSTEM" or (t.track == "fx" and "FX CHANNEL" or (catalog.TRK_LABELS[idx] or ("TRK " .. tostring(t.track))))
+      local lbl = is_meta and "SYSTEM" or (t.track == "fx" and "FX CHANNEL" or (trk_labels[idx] or ("TRK " .. tostring(t.track))))
       return { kind = "info", title = lbl, sub = "E3: CHANGE TRACK" }
     elseif param == 2 then
       local p = (not is_meta) and t.parameter_id and self.dt2 and self.dt2.BY_ID[t.parameter_id] or nil
@@ -2075,8 +2079,18 @@ function Model:ctrl_dup_track_next()
       and type(t.meta_arg) == "number" and t.meta_arg >= 1 and t.meta_arg < 4 then
       next_meta_arg = t.meta_arg + 1
     end
+    local audio_tracks = (r.device and r.device.audio_tracks) or 16
+    local total_tracks = (r.device and r.device.total_tracks) or 16
+    local next_trk = t.track
+    if not is_meta and type(t.track) == "number" then
+      if t.track <= audio_tracks then
+        next_trk = clamp_int(t.track + 1, 1, audio_tracks)
+      else
+        next_trk = clamp_int(t.track + 1, audio_tracks + 1, total_tracks)
+      end
+    end
     local nt = {
-      track = is_meta and "sys" or ((type(t.track) == "number") and clamp_int(t.track + 1, 1, 16) or t.track),
+      track = is_meta and "sys" or next_trk,
       parameter_id = t.parameter_id,
       min = t.min,
       max = t.max,
@@ -2098,7 +2112,11 @@ function Model:ctrl_dup_track_next()
       if is_meta and type(next_meta_arg) == "number" and next_meta_arg >= 1 and next_meta_arg <= 4 then
         next_trk_label = "S" .. next_meta_arg
       elseif type(nt.track) == "number" then
-        next_trk_label = "T" .. nt.track
+        if nt.track > audio_tracks and r.dt2 and r.dt2.format_track_code then
+          next_trk_label = r.dt2.format_track_code(nt.track)
+        else
+          next_trk_label = "T" .. nt.track
+        end
       end
     end
     new_targets[i] = nt
@@ -2106,7 +2124,8 @@ function Model:ctrl_dup_track_next()
   local src = m.source or {}
   local new_num = (src.number ~= nil) and clamp_int(src.number + 1, 0, (src.type == "nrpn") and 16383 or 127) or nil
   if tonumber(src.port) == 1 and src.type == "cc" and new_num then
-    new_num = catalog.step_clamped(self.mc.P01_SOURCE_CCS, tonumber(src.number), 1)
+    local ccs = (r.device and r.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
+    new_num = catalog.step_clamped(ccs, tonumber(src.number), 1)
   end
   local created = r:add_mapping({
     source = {
@@ -2295,13 +2314,14 @@ function Model:ctrl_edit_value(d, mod)
       local nxt, idx = catalog.step_clamped(port_opts, src.port or 2, d)
       src.port = nxt
       if nxt == 1 and src.type ~= "none" then
+        local ccs = (r.device and r.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
         if src.type ~= "cc" and src.type ~= "note" then src.type, src.enc_fmt = "cc", nil end
-        if src.type == "cc" and not self.mc.is_p01_source_cc(src.number) then src.number = self.mc.P01_DEFAULT_CC end
+        if src.type == "cc" and not self.mc.is_p01_source_cc(src.number, ccs) then src.number = self.mc.P01_DEFAULT_CC end
         if self.mc.has_ext_gate(src) and not src.gate_port and src.gate_type ~= "note" then
           if src.gate_type ~= "cc" and not self.mc.gate_enc_fmt(src.gate_type) then src.gate_type = "cc" end
-          if not self.mc.is_p01_source_cc(src.gate_number) then
+          if not self.mc.is_p01_source_cc(src.gate_number, ccs) then
             src.gate_number = tonumber(src.number) == self.mc.P01_DEFAULT_CC
-              and self.mc.P01_SOURCE_CCS[1] or self.mc.P01_DEFAULT_CC
+              and ccs[1] or self.mc.P01_DEFAULT_CC
           end
         end
       end
@@ -2336,7 +2356,8 @@ function Model:ctrl_edit_value(d, mod)
           end
         end
       end
-      if tonumber(src.port) == 1 and src.type == "cc" and not self.mc.is_p01_source_cc(src.number) then
+      local p01_ccs = (r.device and r.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
+      if tonumber(src.port) == 1 and src.type == "cc" and not self.mc.is_p01_source_cc(src.number, p01_ccs) then
         src.number = self.mc.P01_DEFAULT_CC
       elseif src.type == "pitchbend" or src.type == "channel-pressure" then
         src.number = 0
@@ -2352,7 +2373,7 @@ function Model:ctrl_edit_value(d, mod)
       self:show_slider_overlay("CHANNEL", src.channel, 1, 16)
     elseif p == 4 then
       if tonumber(src.port) == 1 and src.type == "cc" then
-        local ccs = self.mc.P01_SOURCE_CCS
+        local ccs = (r.device and r.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
         local next_cc, idx = catalog.step_clamped(ccs, tonumber(src.number), d)
         src.number = next_cc
         self:show_list_overlay("P01 CC", catalog.build_mapped_labels(ccs, {}), idx)
@@ -2387,11 +2408,12 @@ function Model:ctrl_edit_value(d, mod)
       elseif cur_gt == "timeout" and nxt ~= "cc" then
         src.gate_timeout_ms = 0
       end
+      local p01_ccs = (r.device and r.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
       if nxt == "none" or nxt == "timeout" or nxt == "pitchbend" or nxt == "channel-pressure" then
         src.gate_number = 0
-      elseif p01_gate and nxt ~= "note" and not self.mc.is_p01_source_cc(src.gate_number) then
+      elseif p01_gate and nxt ~= "note" and not self.mc.is_p01_source_cc(src.gate_number, p01_ccs) then
         src.gate_number = tonumber(src.port) == 1 and tonumber(src.number) == self.mc.P01_DEFAULT_CC
-          and self.mc.P01_SOURCE_CCS[1] or self.mc.P01_DEFAULT_CC
+          and p01_ccs[1] or self.mc.P01_DEFAULT_CC
       else
         src.gate_number = clamp_int(src.gate_number or 0, 0, 127)
       end
@@ -2413,7 +2435,7 @@ function Model:ctrl_edit_value(d, mod)
       local gt = src.gate_type or "none"
       if gt == "none" or gt == "timeout" or gt == "pitchbend" or gt == "channel-pressure" then return end
       if tonumber(src.gate_port or src.port) == 1 and gt ~= "note" then
-        local ccs = self.mc.P01_SOURCE_CCS
+        local ccs = (r.device and r.device.p01_source_ccs) or self.mc.P01_SOURCE_CCS
         local next_cc, idx = catalog.step_clamped(ccs, tonumber(src.gate_number), d)
         src.gate_number = next_cc
         self:show_list_overlay("P01 GATE CC", catalog.build_mapped_labels(ccs, {}), idx)
@@ -3611,23 +3633,53 @@ function Model:toggle_settings_overlay()
   end
 end
 
+function Model:switch_device(next_dev)
+  local r = self.router
+  if not r or not r.set_device or next_dev == (r.config.device or "dt2") then
+    return
+  end
+  local function apply_switch()
+    r:set_device(next_dev)
+    self.dt2 = r.dt2
+    r.config.active_profile = nil
+    r:load_profile_data({ schema = 2, device = next_dev, mappings = {}, feedback_rules = {}, snapshots = {} })
+    r.dirty = false
+    self:refresh_profiles()
+    self:schedule_save()
+    local sn = (r.device and r.device.short_name) or string.upper(next_dev)
+    self:show_toast("DEVICE: " .. sn)
+    self.on_change()
+  end
+  if r.dirty then
+    self:open_confirm("SWITCH DEVICE?", apply_switch)
+  else
+    apply_switch()
+  end
+end
+
 function Model:stng_edit_value(d)
   if d == 0 then return end
   local st = self.state
   local r = self.router
   local col = clamp_int(st.stng_col or 1, 1, STNG_COL_COUNT)
   if col == 1 then
-    r.config.sync_on_pc = catalog.step_clamped(catalog.BOOL_OPTS, r.config.sync_on_pc == true, d)
+    local nxt = catalog.step_clamped(STNG_DEVICES, r.config.device or "dt2", d)
+    if nxt ~= (r.config.device or "dt2") then
+      self:switch_device(nxt)
+    end
+    return
   elseif col == 2 then
-    r.config.sync_mode = catalog.step_clamped(STNG_SYNC_MODES, r.config.sync_mode or "smart", d)
+    r.config.sync_on_pc = catalog.step_clamped(catalog.BOOL_OPTS, r.config.sync_on_pc == true, d)
   elseif col == 3 then
-    r.config.startup_sync = catalog.step_clamped(STNG_STARTUP_MODES, r.config.startup_sync or "needed", d)
+    r.config.sync_mode = catalog.step_clamped(STNG_SYNC_MODES, r.config.sync_mode or "smart", d)
   elseif col == 4 then
-    r.config.rel_fallback = catalog.step_clamped(STNG_REL_FALLBACKS, r.config.rel_fallback or "center", d)
+    r.config.startup_sync = catalog.step_clamped(STNG_STARTUP_MODES, r.config.startup_sync or "needed", d)
   elseif col == 5 then
+    r.config.rel_fallback = catalog.step_clamped(STNG_REL_FALLBACKS, r.config.rel_fallback or "center", d)
+  elseif col == 6 then
     r.config.active_track_poll = catalog.step_clamped(STNG_POLL_MODES, r.config.active_track_poll or "off", d)
     r.next_active_track_poll_at = 0
-  elseif col == 6 then
+  elseif col == 7 then
     r.config.dt2_send_mode = catalog.step_clamped(STNG_DT2_SEND_MODES, r.config.dt2_send_mode, d)
   end
   self:schedule_save()
@@ -3640,6 +3692,7 @@ function Model:build_settings_overlay()
   local boot_short = ({ needed = "NEED", always = "ALWS", off = "OFF" })[r.config.startup_sync or "needed"] or "NEED"
   local rel_short = ({ center = "CNTR", wait = "WAIT" })[r.config.rel_fallback or "center"] or "CNTR"
   local poll_short = ({ off = "OFF", ["1/4"] = "1/4", ["1/8"] = "1/8", ["1/16"] = "1/16" })[r.config.active_track_poll or "off"] or "OFF"
+  local dev_short = (r.device and r.device.short_name) or string.upper(r.config.device or "dt2")
   local chs = {}
   for t = 1, 16 do
     chs[t] = (r.config.track_channels and r.config.track_channels[t]) or t
@@ -3649,13 +3702,15 @@ function Model:build_settings_overlay()
     diag_idx = st.stng_diag_idx,
     col = clamp_int(st.stng_col or 1, 1, STNG_COL_COUNT),
     cols = {
+      { key = "DEVICE",    val = dev_short },
       { key = "PC SYNC",   val = r.config.sync_on_pc and "AUTO" or "MAN" },
       { key = "SYNC MODE", val = mode_short },
       { key = "BOOT SYNC", val = boot_short },
       { key = "REL INIT",  val = rel_short },
       { key = "TRK POLL",  val = poll_short },
-      { key = "DT2 SEND",  val = r.config.dt2_send_mode == "hybrid" and "HYBR" or "CC" },
+      { key = "TX MODE",   val = r.config.dt2_send_mode == "hybrid" and "HYBR" or "CC" },
     },
+    track_labels = (r.device and r.device.track_labels) or nil,
     active_track = r.active_track,
     auto_channel = r.config.auto_channel or 0,
     fx_channel = r.config.fx_channel or 0,
@@ -4525,7 +4580,16 @@ function Model:handle_short_k2()
       st.live_depth = 0
     elseif st.shift then
       -- K1 + K2: Toggle ARM / SAFE
-      if r.set_armed then r:set_armed(not r.config.armed) else r.config.armed = not r.config.armed end
+      if r.set_armed then
+        local ok, err = r:set_armed(not r.config.armed)
+        if not ok and err == "wrong_device" then
+          self:show_toast_pair("WRONG DEVICE", "CHECK SETTINGS")
+          self.on_change()
+          return
+        end
+      else
+        r.config.armed = not r.config.armed
+      end
       self.on_save()
       self:show_toast_pair(r.config.armed and "ARMED" or "SAFE MODE", r.config.armed and "MIDI TX ON" or "MIDI TX OFF")
     else

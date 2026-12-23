@@ -49,14 +49,14 @@ export interface ManualSection {
 
 export const MANUAL_TITLE = 'GREIPR WEB MANUAL';
 export const MANUAL_SUBTITLE =
-  'Digitakt II MIDI Mediator — Browser / PWA Edition (Lua WASM Core + Web MIDI)';
+  'Digitakt I & II MIDI Mediator — Browser / PWA Edition (Lua WASM Core + Web MIDI)';
 
 export const MANUAL_SECTIONS: ManualSection[] = [
   {
     id: 'setup',
     code: '01',
     title: 'Quick Start & Setup',
-    subtitle: 'Browser requirements, USB MIDI connection, and Digitakt II 0x54 diagnostics.',
+    subtitle: 'Browser requirements, device selection (DT2 / DT1), USB MIDI connection, and 0x54 diagnostics.',
     theme: 'neutral',
     subsections: [
       {
@@ -65,13 +65,13 @@ export const MANUAL_SECTIONS: ManualSection[] = [
         blocks: [
           {
             type: 'p',
-            text: 'Greipr sits between your external MIDI controllers (faders, pots, relative encoders, touchstrips, pads) and an Elektron Digitakt II. The Web edition runs the exact same Lua core as monome norns inside WebAssembly with Web MIDI and offline PWA support.',
+            text: 'Greipr sits between your external MIDI controllers (faders, pots, relative encoders, touchstrips, pads) and an Elektron Digitakt II or Digitakt I (OS 1.52A+). The Web edition runs the exact same Lua core as monome norns inside WebAssembly with Web MIDI and offline PWA support.',
           },
           {
             type: 'callout',
             tone: 'ok',
             title: '100% READ-ONLY SYSEX',
-            text: 'Greipr never sends SysEx write (0x5n) messages to your Digitakt II. State synchronization only reads active sounds, Kit/FX, and Project Settings (0x6B / 0x6A / 0x68 / 0x64).',
+            text: 'Greipr never sends SysEx write (0x5n) messages to your Digitakt. State synchronization only reads active sounds, Kit/FX, and Project Settings (0x6B / 0x6A / 0x68 / 0x64).',
           },
           {
             type: 'action',
@@ -89,7 +89,7 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             colWidths: ['24%', '26%', '50%'],
             rows: [
               ['macOS / Windows / Linux', 'Chrome, Edge, Brave, Chromium', 'Full Web MIDI + SysEx support'],
-              ['Android (USB-OTG Hub)', 'Chrome / Brave', 'Connect DT2 + controllers via powered USB hub; install to Home Screen'],
+              ['Android (USB-OTG Hub)', 'Chrome / Brave', 'Connect Digitakt + controllers via powered USB hub; install to Home Screen'],
               ['iPadOS / iOS', 'Web MIDI Browser (App Store)', 'Safari does not implement Web MIDI API'],
               ['Safari / Firefox', 'Preview only (No MIDI)', 'UI, Manual & Demo Profile work, but USB MIDI ports are unavailable'],
             ],
@@ -102,20 +102,24 @@ export const MANUAL_SECTIONS: ManualSection[] = [
       },
       {
         id: 'dt2-config',
-        title: 'Digitakt II Port Config',
+        title: 'Device Selection & Digitakt Port Config',
         blocks: [
           {
             type: 'p',
-            text: 'On Digitakt II open SETTINGS → MIDI CONFIG → PORT CONFIG and set the following values:',
+            text: 'In STNG → ENGINE (first section in Settings, or step 1 of the Onboarding Tour), set DEVICE to DT2 (Digitakt II) or DT1 (Digitakt I). This switches the parameter catalog, SysEx parser, track layout, and PRFL profile filter.',
+          },
+          {
+            type: 'p',
+            text: 'On your Digitakt open SETTINGS → MIDI CONFIG → PORT CONFIG and set the following values:',
           },
           {
             type: 'table',
-            headers: ['DT2 Setting', 'Rec.', 'Why'],
+            headers: ['Digitakt Setting', 'Rec.', 'Why'],
             colWidths: ['26%', '24%', '50%'],
             rows: [
               ['INPUT FROM', 'USB (or MIDI+USB)', 'Receives routed CC / NRPN from Greipr'],
               ['OUTPUT TO', 'USB (or MIDI+USB)', 'Required for 2-Way Learn & live anchor tracking'],
-              ['PARAM OUTPUT', 'CC (or NRPN)', 'Tracks manual knob turns on Digitakt II'],
+              ['PARAM OUTPUT', 'CC (or NRPN)', 'Tracks manual knob turns on Digitakt'],
               ['ENCODER DEST', 'INT + EXT', 'Needed for 2-Way Learn & soft-takeover pickup updates'],
               ['TRIG KEY DEST', 'INT + EXT', 'Needed for trig/mute state feedback'],
               ['MUTE DEST', 'INT + EXT', 'Keeps mute rules & feedback in sync'],
@@ -125,11 +129,17 @@ export const MANUAL_SECTIONS: ManualSection[] = [
           },
           {
             type: 'p',
-            text: 'Open STNG → DT2 CONFIG (0x54) and tap GET 0x54 + SYNC. Greipr reads your Digitakt II MIDI configuration, verifies all settings automatically, and runs an initial state sync.',
+            text: 'Open STNG → DT CONFIG (0x54) (shown as DT2 CONFIG or DT1 CONFIG for the active device) and tap GET 0x54 + SYNC. Greipr reads your Digitakt MIDI configuration, verifies all settings automatically, and runs an initial state sync.',
+          },
+          {
+            type: 'callout',
+            tone: 'warn',
+            title: 'WRONG DEVICE MISMATCH PROTECTION',
+            text: 'When connected over USB MIDI, Greipr verifies the unit hardware ID via 0x54. If it does not match STNG → ENGINE → DEVICE, Greipr flags WRONG DEVICE, stays in SAFE mode, and blocks ARM until you switch DEVICE to match (preventing cross-fired CC/NRPN mappings).',
           },
           {
             type: 'action',
-            action: { kind: 'settings', panel: 'dt2', label: 'OPEN STNG → DT2 CONFIG (0x54)' },
+            action: { kind: 'settings', panel: 'dt2', label: 'OPEN STNG → DT CONFIG (0x54)' },
           },
         ],
       },
@@ -140,10 +150,10 @@ export const MANUAL_SECTIONS: ManualSection[] = [
           {
             type: 'bullets',
             items: [
-              { lead: '1. Verify Ports', text: 'Open STNG → MIDI PORTS. Put Digitakt II on P01 and assign controllers to P02..P16. Profiles store only those port numbers.' },
-              { lead: '2. Read 0x54', text: 'Open STNG → DT2 CONFIG and tap GET 0x54 + SYNC until status shows VERIFIED OK.' },
-              { lead: '3. Learn First Control', text: 'Go to CNTR, tap + NEW, tap LEARN VAL and move a controller knob, tap LEARN DST and twist a DT2 encoder, then tap SAVE.' },
-              { lead: '4. Capture & Morph', text: 'Switch to LIVE, hold top S1 (0.85s) to store a snapshot, tweak DT2, then drag bottom S1 down ▼ to morph smoothly.' },
+              { lead: '1. Select Device & Ports', text: 'Choose DT2 or DT1 in STNG → ENGINE → DEVICE (or Onboarding), then open STNG → MIDI PORTS. Put your Digitakt on P01 and assign controllers to P02..P16. Profiles store only those port numbers.' },
+              { lead: '2. Read 0x54', text: 'Open STNG → DT CONFIG (0x54) and tap GET 0x54 + SYNC until status shows VERIFIED OK.' },
+              { lead: '3. Learn First Control', text: 'Go to CNTR, tap + NEW, tap LEARN VAL and move a controller knob, tap LEARN DST and twist a Digitakt encoder, then tap SAVE.' },
+              { lead: '4. Capture & Morph', text: 'Switch to LIVE, hold top S1 (0.85s) to store a snapshot, tweak Digitakt, then drag bottom S1 down ▼ to morph smoothly.' },
             ],
           },
           {
@@ -169,8 +179,8 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             type: 'gestures',
             items: [
               { where: 'PROFILES (left)', gesture: 'TAP', result: 'Open Profile Manager (* marks unsaved edits)' },
-              { where: 'SYNC', gesture: 'TAP', result: 'Trigger read-only SysEx state sync from DT2' },
-              { where: 'ARMD / SAFE', gesture: 'HOLD 1s', result: 'Toggle output routing (SAFE blocks controller TX to DT2)' },
+              { where: 'SYNC', gesture: 'TAP', result: 'Trigger read-only SysEx state sync from Digitakt' },
+              { where: 'ARMD / SAFE', gesture: 'HOLD 1s', result: 'Toggle output routing (SAFE blocks controller TX to Digitakt)' },
               { where: 'STNG', gesture: 'TAP', result: 'Open Settings, MIDI Ports, 0x54 Diagnostics & Manual' },
             ],
           },
@@ -254,8 +264,8 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             items: [
               { lead: 'LEARN VAL', text: 'Tap and move any MIDI control. Greipr auto-detects Port, Channel, CC/Note/NRPN/PB/Aftertouch, relative encoder encoding (2CM / BOF / SMG), and paired Touchstrip Pos + Gate.' },
               { lead: 'LEARN GATE', text: 'Tap and press a button, touchstrip sensor, or note to bind an independent Gate (even from a different MIDI port).' },
-              { lead: 'LEARN DST', text: 'Tap and turn any encoder on Digitakt II to auto-fill Track, Section, Parameter, and domain MIN/MAX.' },
-              { lead: '+ WATCH', text: 'Bulk Watch Learn mode in the CNTR header: turn multiple DT2 knobs one after another to add Watch-Only entries for Snapshots without any external controller.' },
+              { lead: 'LEARN DST', text: 'Tap and turn any encoder on Digitakt to auto-fill Track, Section, Parameter, and domain MIN/MAX.' },
+              { lead: '+ WATCH', text: 'Bulk Watch Learn mode in the CNTR header: turn multiple Digitakt knobs one after another to add Watch-Only entries for Snapshots without any external controller.' },
               { lead: 'FOLLOW', text: 'When enabled (blue), moving any mapped physical control auto-selects its mapping in CNTR.' },
             ],
           },
@@ -296,7 +306,7 @@ export const MANUAL_SECTIONS: ManualSection[] = [
         blocks: [
           {
             type: 'p',
-            text: 'Every source has a VALUE axis plus an optional GATE that marks the start and end of a gesture. On gate open, Greipr snapshots the current DT2 value; on gate close, pickup/scale/glide latches reset cleanly and targets with ON RELEASE = BACK restore the original value.',
+            text: 'Every source has a VALUE axis plus an optional GATE that marks the start and end of a gesture. On gate open, Greipr snapshots the current Digitakt value; on gate close, pickup/scale/glide latches reset cleanly and targets with ON RELEASE = BACK restore the original value.',
           },
           {
             type: 'recipes',
@@ -331,11 +341,11 @@ export const MANUAL_SECTIONS: ManualSection[] = [
         blocks: [
           {
             type: 'p',
-            text: 'Use the + button in the Destination Carousel to attach multiple DT2 parameters (or System Meta Actions) to one controller input. Each target keeps its own Track, Mode, Range, Curve, and Release behavior.',
+            text: 'Use the + button in the Destination Carousel to attach multiple Digitakt parameters (or System Meta Actions) to one controller input. Each target keeps its own Track, Mode, Range, Curve, and Release behavior.',
           },
           {
             type: 'p',
-            text: 'Toggle NO MIDI SOURCE on any mapping (or use + WATCH from the list) to create a Watch-Only entry. Watch-Only entries track DT2 parameters exclusively so they are captured and morphed inside LIVE snapshots S1..S4.',
+            text: 'Toggle NO MIDI SOURCE on any mapping (or use + WATCH from the list) to create a Watch-Only entry. Watch-Only entries track Digitakt parameters exclusively so they are captured and morphed inside LIVE snapshots S1..S4.',
           },
         ],
       },
@@ -357,7 +367,7 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             headers: ['Code', 'Mode', 'Behavior', 'Sync?'],
             colWidths: ['13%', '21%', '46%', '20%'],
             rows: [
-              ['PCK', 'Pickup (Default)', 'Soft takeover: waits until physical control crosses DT2 value, then latches 1:1', 'Yes'],
+              ['PCK', 'Pickup (Default)', 'Soft takeover: waits until physical control crosses Digitakt value, then latches 1:1', 'Yes'],
               ['SCL', 'Scale', 'Proportional catch-up from the very first millimeter with zero dead zone', 'Yes'],
               ['ABS', 'Absolute (VEL / REL)', 'Direct 1:1 mapping; Velocity on Note; Delta step on Relative encoder', 'If BACK or WAIT'],
               ['GLD', 'Glide', 'Tempo-synced ramp (1/4..16b) to control position (latches 1:1) or to TARGET on Note', 'Yes'],
@@ -377,8 +387,8 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             items: [
               { lead: 'Curves (LIN / EXP / LOG)', text: 'LIN is linear; EXP gives finer control at low values; LOG opens faster at the bottom with finer control at the top.' },
               { lead: 'Range Inversion (MIN > MAX)', text: 'Set MIN higher than MAX (e.g. MIN 110, MAX 20) to invert any continuous target — ideal for opposing macro sweeps.' },
-              { lead: 'RANGE ↔ DELTA Toggle', text: 'Tap the circular Curve badge in the center of SHAPING to switch between absolute MIN/MAX and signed relative offsets dMIN/dMAX anchored to the current DT2 value.' },
-              { lead: 'Guided Machine Editor', text: 'For machine-dependent parameters (Source Data E/F/G, Filter Data F/G), tapping MIN/MAX opens OrthoNumpad with a GUIDED tab where you can preview ranges per DT2 machine (ONESHOT, WERP, SLICE, MULTI, LP4, COMB, etc.).' },
+              { lead: 'RANGE ↔ DELTA Toggle', text: 'Tap the circular Curve badge in the center of SHAPING to switch between absolute MIN/MAX and signed relative offsets dMIN/dMAX anchored to the current Digitakt value.' },
+              { lead: 'Guided Machine Editor', text: 'On DT2, for machine-dependent parameters (Source Data E/F/G, Filter Data F/G), tapping MIN/MAX opens OrthoNumpad with a GUIDED tab where you can preview ranges per DT2 machine (ONESHOT, WERP, SLICE, MULTI, LP4, COMB, etc.). Digitakt I exposes dedicated named parameters directly (Tune, Play Mode, Loop, Filter Type, Base/Width Filter, SRR, etc.).' },
             ],
           },
           { type: 'curve-demo' },
@@ -393,10 +403,10 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             headers: ['Target', 'Meaning'],
             colWidths: ['22%', '78%'],
             rows: [
-              ['T01..T16', 'Fixed Digitakt II audio/MIDI track 1 through 16'],
-              ['CUR', 'Currently active track on DT2 (enable TRK POLL in STNG when using OUTPUT CH = AUTO)'],
-              ['AUT', 'Sends directly on DT2 Auto Channel'],
-              ['GFX', 'Global Send FX & Mixer (Delay, Reverb, Chorus, Compressor, Ext In, Master Overdrive)'],
+              ['T01..T16 / M1..M8', 'Digitakt II: fixed tracks T01..T16. Digitakt I: T01..T08 are Audio tracks; M1..M8 (tracks 9–16) are MIDI tracks with MIDI CC (VAL 1..8 on CC 70..77), LFO 1–2, Track Mute, and Pattern Mute.'],
+              ['CUR', 'Currently active track on Digitakt (enable TRK POLL in STNG when using OUTPUT CH = AUTO)'],
+              ['AUT', 'Sends directly on Digitakt Auto Channel'],
+              ['GFX', 'Global Send FX & Mixer (Delay, Reverb, Compressor, Ext In; Chorus & Master Overdrive on Digitakt II)'],
               ['SYS', 'Internal Greipr meta actions controlled from hardware'],
             ],
           },
@@ -406,7 +416,7 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             colWidths: ['28%', '20%', '52%'],
             rows: [
               ['LOAD (meta.snap_load)', 'TRG', 'Recall snapshot (CUR, LS, S01..S04)'],
-              ['SAVE (meta.snap_save)', 'TRG', 'Capture current DT2 state into snapshot (CUR, S01..S04)'],
+              ['SAVE (meta.snap_save)', 'TRG', 'Capture current Digitakt state into snapshot (CUR, S01..S04)'],
               ['SLOT (meta.snap_slot)', 'TRG / NDG / ABS', 'Select active snapshot slot S01..S04'],
               ['MRPH (meta.morph)', 'ABS / PCK', 'Morph smoothly toward a snapshot from a physical fader/knob'],
               ['ARM (meta.arm)', 'TOG / SET (MOM)', 'Toggle or set ARMD / SAFE from a hardware button'],
@@ -423,7 +433,7 @@ export const MANUAL_SECTIONS: ManualSection[] = [
     id: 'fdbk',
     code: '05',
     title: 'Feedback (FDBK)',
-    subtitle: 'Send Digitakt II or System state back to controllers (LEDs, rings, motorized faders, displays, or MIDI targets).',
+    subtitle: 'Send Digitakt or System state back to controllers (LEDs, rings, motorized faders, displays, or MIDI targets).',
     theme: 'fdbk',
     subsections: [
       {
@@ -432,12 +442,12 @@ export const MANUAL_SECTIONS: ManualSection[] = [
         blocks: [
           {
             type: 'p',
-            text: 'Feedback rules are independent from CNTR mappings and flow in reverse: a Digitakt II parameter or Greipr System state (SYS) drives one or more MIDI CC / Note destinations on your controllers.',
+            text: 'Feedback rules are independent from CNTR mappings and flow in reverse: a Digitakt parameter or Greipr System state (SYS) drives one or more MIDI CC / Note destinations on your controllers.',
           },
           {
             type: 'bullets',
             items: [
-              { lead: '2-Way Learn', text: 'Tap LEARN SRC and turn a DT2 knob; tap LEARN OUT and press the target controller button/encoder.' },
+              { lead: '2-Way Learn', text: 'Tap LEARN SRC and turn a Digitakt knob; tap LEARN OUT and press the target controller button/encoder.' },
               { lead: 'Multi-Destination Targets', text: 'Use + in the destination carousel to drive multiple outputs (e.g. tri-color XONE:K2 note offsets or multiple devices) from one parameter.' },
               { lead: 'PUSH', text: 'Tap PUSH in the FDBK header to immediately re-broadcast all current feedback states to connected controllers.' },
             ],
@@ -491,14 +501,14 @@ export const MANUAL_SECTIONS: ManualSection[] = [
               { lead: 'Capture / Overwrite / Clear', text: 'HOLD (0.85s) the top button of S1..S4. On an empty slot it captures immediately; on a filled slot a dialog offers OVERWRITE or CLEAR.' },
               { lead: 'Scope Inspector (2×TAP Top)', text: 'Double-tap top S1..S4 to inspect every stored parameter. Tap any row to MUTE/ON it in that slot without deleting it, or tap × to remove it permanently.' },
               { lead: 'Instant Recall (2×TAP Bottom)', text: 'Double-tap bottom LS or S1..S4 to recall all unmuted parameters.' },
-              { lead: 'Live Morphing (Drag ▼ Bottom)', text: 'Drag any filled bottom slot downward to smoothly interpolate from the current DT2 state toward that snapshot. Release anywhere to park the morph, or drag back to 0% to retract.' },
+              { lead: 'Live Morphing (Drag ▼ Bottom)', text: 'Drag any filled bottom slot downward to smoothly interpolate from the current Digitakt state toward that snapshot. Release anywhere to park the morph, or drag back to 0% to retract.' },
             ],
           },
           {
             type: 'callout',
             tone: 'warn',
             title: 'SAFE MODE BEHAVIOR',
-            text: 'In SAFE mode (red badge in Topbar), controller routing and snapshot/morph output to Digitakt II are muted so you can safely reposition faders or reorganize profiles live.',
+            text: 'In SAFE mode (red badge in Topbar), controller routing and snapshot/morph output to Digitakt are muted so you can safely reposition faders or reorganize profiles live.',
           },
           {
             type: 'action',
@@ -527,7 +537,8 @@ export const MANUAL_SECTIONS: ManualSection[] = [
             type: 'bullets',
             items: [
               { lead: 'Norns-Compatible .YAML', text: 'Export any profile with .YAML or drop a .yaml file onto the PRFL screen. Schema v2 profiles are 100% interchangeable between Greipr Web and monome norns.' },
-              { lead: 'Full JSON BACKUP', text: 'Tap BACKUP in the PRFL header to download a single JSON archive containing all saved profiles and engine config.' },
+              { lead: 'Device-Scoped Profiles (device: dt1 | dt2)', text: 'Each profile targets either dt2 or dt1 via the optional root YAML key device (omitted defaults to dt2). The PRFL list displays only profiles matching your active STNG → ENGINE → DEVICE setting so incompatible profiles cannot be loaded accidentally.' },
+              { lead: 'Full JSON BACKUP', text: 'Tap BACKUP in the PRFL header to download a single JSON archive containing all saved profiles (across DT1 & DT2) and engine config.' },
               { lead: 'Filter, Sort & Batch Delete', text: 'Hold the PROFILES title (0.5s) to reveal FIND (by name via OrthoKeyboard), SORT (Date / A–Z), and EDIT LIST for multi-select deletion.' },
             ],
           },
@@ -551,17 +562,23 @@ export const MANUAL_SECTIONS: ManualSection[] = [
         title: 'Ports, Engine & Clock Options',
         blocks: [
           {
+            type: 'p',
+            text: 'The Settings drawer sections appear in order: ENGINE (device & routing options), DT1/DT2 CONFIG (0x54), MIDI PORTS, and CLOCK.',
+          },
+          {
             type: 'table',
             headers: ['Setting', 'Options', 'What It Controls'],
             colWidths: ['24%', '24%', '52%'],
             rows: [
+              ['DEVICE', 'DT2 / DT1', 'Explicitly selects Elektron Digitakt II or Digitakt I (switches parameter catalog, SysEx parser, track layout, and PRFL profile filter)'],
               ['Port Slot (P01..P16 / NONE)', '1..16 or NONE', 'Persistent slot binding per USB device name; set NONE to ignore noisy virtual ports'],
-              ['SYNC MODE', 'SMRT / ACTV / FULL', 'SMRT syncs active + mapped tracks; ACTV syncs active track only; FULL dumps all 16 tracks'],
-              ['BOOT SYNC', 'NEED / ALWS / OFF', 'When to auto-sync after connecting Digitakt II'],
-              ['TRK POLL', 'OFF / 1/4 / 1/8 / 1/16', 'Tempo-synced active-track polling for CUR targets when DT2 uses OUTPUT CH = AUTO'],
-              ['REL INIT', 'CNTR / WAIT', 'Initial anchor for relative encoders before sync: Center (64) or Wait for DT2 value'],
-              ['PASSTHRU', 'OFF / NOTE / ALL', 'How unmapped controller MIDI messages are forwarded to Digitakt II'],
-              ['SYNC ON PC', 'ON / OFF', 'Automatically run read-only SYNC when DT2 changes pattern (Program Change)'],
+              ['SYNC MODE', 'SMRT / ACTV / FULL', 'SMRT syncs active + mapped tracks; ACTV syncs active track only; FULL dumps all 16 tracks (DT2) or 8 audio + 8 MIDI tracks (DT1)'],
+              ['BOOT SYNC', 'NEED / ALWS / OFF', 'When to auto-sync after connecting Digitakt'],
+              ['TRK POLL', 'OFF / 1/4 / 1/8 / 1/16', 'Tempo-synced active-track polling for CUR targets when Digitakt uses OUTPUT CH = AUTO'],
+              ['REL INIT', 'CNTR / WAIT', 'Initial anchor for relative encoders before sync: Center (64) or Wait for Digitakt value'],
+              ['PASSTHRU', 'OFF / NOTE / ALL', 'How unmapped controller MIDI messages are forwarded to Digitakt'],
+              ['SYNC ON PC', 'ON / OFF', 'Automatically run read-only SYNC when Digitakt changes pattern (Program Change)'],
+              ['TX MODE', 'CC / HYBR', 'Output encoding to Digitakt: standard 7-bit CC only or Hybrid (14-bit NRPN where supported + CC)'],
               ['CLOCK SRC', 'AUTO (0xF8) / MANL', 'Tempo source for GLIDE rates and TRK POLL; supports TAP TEMPO & manual BPM'],
             ],
           },
@@ -578,10 +595,11 @@ export const MANUAL_SECTIONS: ManualSection[] = [
           {
             type: 'bullets',
             items: [
-              { lead: 'Controller moves, but DT2 does not react', text: 'Check 3 things: (1) Topbar is ARMD (not red SAFE), (2) mapping is in PCK mode waiting for soft-takeover pickup — sweep the knob through the DT2 value, (3) DT2 INPUT FROM is set to USB.' },
-              { lead: 'Digitakt II not detected / Web MIDI unsupported', text: 'Use Chrome, Edge, or Brave (or Web MIDI Browser on iPadOS). Ensure SysEx permission is granted in browser site settings, then tap RESCAN in STNG.' },
-              { lead: 'LEARN DST does not hear DT2 encoders', text: 'Verify DT2 OUTPUT TO = USB, PARAM OUTPUT = CC (or NRPN), and ENCODER DEST = INT + EXT via STNG → DT2 CONFIG → GET 0x54 + SYNC.' },
-              { lead: 'CUR (Current Track) does not follow track switches', text: 'If DT2 OUTPUT CH = AUTO CH, set STNG → ENGINE → TRK POLL to 1/4 or 1/8. If possible, switch DT2 OUTPUT CH to TRK CH for instant zero-poll tracking.' },
+              { lead: 'WRONG DEVICE banner / cannot switch from SAFE to ARMD', text: 'Connected USB hardware does not match STNG → ENGINE → DEVICE. Switch DEVICE to DT1 or DT2 to match your unit, then run GET 0x54 + SYNC. (Over DIN MIDI or emulators without USB hardware ID, ARM is not blocked.)' },
+              { lead: 'Controller moves, but Digitakt does not react', text: 'Check 3 things: (1) Topbar is ARMD (not red SAFE), (2) mapping is in PCK mode waiting for soft-takeover pickup — sweep the knob through the Digitakt value, (3) Digitakt INPUT FROM is set to USB.' },
+              { lead: 'Digitakt not detected / Web MIDI unsupported', text: 'Use Chrome, Edge, or Brave (or Web MIDI Browser on iPadOS). Ensure SysEx permission is granted in browser site settings, then tap RESCAN in STNG.' },
+              { lead: 'LEARN DST does not hear Digitakt encoders', text: 'Verify Digitakt OUTPUT TO = USB, PARAM OUTPUT = CC (or NRPN), and ENCODER DEST = INT + EXT via STNG → DT CONFIG → GET 0x54 + SYNC.' },
+              { lead: 'CUR (Current Track) does not follow track switches', text: 'If Digitakt OUTPUT CH = AUTO CH, set STNG → ENGINE → TRK POLL to 1/4 or 1/8. If possible, switch Digitakt OUTPUT CH to TRK CH for instant zero-poll tracking.' },
               { lead: 'Stuck notes, latches, or glided values', text: 'Tap PANIC in STNG (or trigger SYS · PNC) to reset all internal latches, gates, and active glides.' },
             ],
           },

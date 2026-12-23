@@ -24,14 +24,18 @@
     prepareOnBack?: () => void;
   }
 
-  const STEPS: TourStepDef[] = [
+  const devId = $derived(greipr.deviceId);
+  const devShort = $derived(greipr.deviceShortName);
+  const devName = $derived(greipr.deviceName);
+
+  const STEPS = $derived<TourStepDef[]>([
     {
       id: "welcome",
       kicker: "GREIPR WEB · INTERACTIVE TOUR",
-      title: "DIGITAKT II MIDI MEDIATOR",
+      title: "DIGITAKT MIDI MEDIATOR",
       body: "Jump-free soft-takeover pickup, multi-destination macros, VALUE + GATE expression, outgoing feedback, and live snapshot morphing — powered by the unmodified Lua core in WebAssembly.",
       bullets: [
-        "100% read-only SysEx: Greipr never writes SysEx to your Digitakt II.",
+        `100% read-only SysEx: Greipr never writes SysEx to your ${devName}.`,
         "This tour guides you through the real controls — tap the highlighted buttons to move between screens.",
       ],
       accent: "neutral",
@@ -40,7 +44,7 @@
       id: "open-stng",
       kicker: "STEP 01 · GLOBAL BAR",
       title: "TOP BAR & SETTINGS",
-      body: "The top bar stays available everywhere: PROFILES manages local & .yaml profiles, SYNC reads DT2 state (read-only), and HOLD ARMD/SAFE (1s) mutes output live.",
+      body: `The top bar stays available everywhere: PROFILES manages local & .yaml profiles, SYNC reads ${devShort} state (read-only), and HOLD ARMD/SAFE (1s) mutes output live.`,
       bullets: [
         "Now tap the highlighted STNG button to open Settings & Diagnostics.",
       ],
@@ -57,13 +61,13 @@
       id: "open-dt2",
       kicker: "STEP 02 · HARDWARE & MANUAL",
       title: "INSIDE SETTINGS (STNG)",
-      body: "Here you manage USB MIDI port slots (P01..P16), engine sync options, BPM clock, and the built-in Manual / Demo Profile (top MANUAL button or GUIDE & DEMO below).",
+      body: "Here you configure ENGINE (device & sync), MIDI port slots (P01..P16), BPM clock, and the built-in Manual / Demo Profile (top MANUAL button or GUIDE & DEMO below).",
       bullets: [
-        "Tap DT2 CONFIG (0x54) to inspect Digitakt II MIDI diagnostics.",
+        `Tap ${devShort} CONFIG (0x54) to inspect ${devName} MIDI diagnostics.`,
       ],
       selector: '[data-tour="stng-dt2-head"]',
       accent: "neutral",
-      actionPrompt: "TAP DT2 CONFIG (0x54)",
+      actionPrompt: `TAP ${devShort} CONFIG (0x54)`,
       isSatisfied: () =>
         greipr.settingsOpen && greipr.settingsActivePanel === "dt2",
       prepareOnBack: () => {
@@ -75,10 +79,10 @@
     {
       id: "dt2-diag",
       kicker: "STEP 03 · 0x54 DIAGNOSTICS",
-      title: "AUTOMATIC DT2 CHECK",
-      body: "Tap GET 0x54 + SYNC whenever you connect your Digitakt II. Greipr reads Project Settings read-only and flags any missing PORT CONFIG options automatically.",
+      title: `AUTOMATIC ${devShort} CHECK`,
+      body: `Tap GET 0x54 + SYNC whenever you connect your ${devName}. Greipr reads Project Settings read-only and flags any missing PORT CONFIG options automatically.`,
       bullets: [
-        "Recommended DT2 Port Config: USB I/O, PARAM OUTPUT = CC/NRPN, ENCODER/TRIG/MUTE DEST = INT+EXT.",
+        `Recommended ${devShort} Port Config: USB I/O, PARAM OUTPUT = CC/NRPN, ENCODER/TRIG/MUTE DEST = INT+EXT.`,
       ],
       selector: '[data-tour="stng-dt2"]',
       accent: "neutral",
@@ -106,10 +110,10 @@
       id: "cntr-overview",
       kicker: "STEP 05 · CONTROL MAPPINGS",
       title: "2-WAY LEARN & UNIFIED GESTURES",
-      body: "CNTR routes external controllers to Digitakt II parameters, multi-target macros, or SYS actions. CNTR, FDBK, and PRFL share one gesture language:",
+      body: `CNTR routes external controllers to ${devName} parameters, multi-target macros, or SYS actions. CNTR, FDBK, and PRFL share one gesture language:`,
       bullets: [
-        "+ NEW opens a safe Draft: LEARN VAL (auto-detects 2CM/BOF/SMG & touchstrips), LEARN DST on DT2, then SAVE.",
-        "+ WATCH adds DT2 knobs in bulk for Snapshots without any controller; FOLLOW tracks touched knobs.",
+        `+ NEW opens a safe Draft: LEARN VAL (auto-detects 2CM/BOF/SMG & touchstrips), LEARN DST on ${devShort}, then SAVE.`,
+        `+ WATCH adds ${devShort} knobs in bulk for Snapshots without any controller; FOLLOW tracks touched knobs.`,
         "HOLD title (0.5s) = Filter & Batch Edit · TAP row = Edit · 2×TAP / LED = Bypass · HOLD row = CLONE/DEL.",
       ],
       selector: '[data-tour="cntr-list"]',
@@ -138,8 +142,8 @@
     {
       id: "fdbk-overview",
       kicker: "STEP 07 · FEEDBACK",
-      title: "DIGITAKT II → CONTROLLERS",
-      body: "FDBK sends Digitakt II parameters or Greipr System states (sys.armed, sys.syncing, active slot) back to your controllers (LEDs, rings, motorized faders, displays, etc.).",
+      title: `${devName.toUpperCase()} → CONTROLLERS`,
+      body: `FDBK sends ${devName} parameters or Greipr System states (sys.armed, sys.syncing, active slot) back to your controllers (LEDs, rings, motorized faders, displays, etc.).`,
       bullets: [
         "Modes: VAL (continuous), GAT (threshold on/off), RNG (discrete enum ranges).",
         "Tap PUSH anytime to re-broadcast all current feedback states to your controllers.",
@@ -180,7 +184,7 @@
       accent: "live",
       allowCutoutInteraction: true,
     },
-  ];
+  ]);
 
   const stepIdx = $derived(
     Math.max(0, Math.min(STEPS.length - 1, greipr.tourStep)),
@@ -546,6 +550,33 @@
 
       <!-- Live Environment Telemetry on Welcome & Diagnostics steps -->
       {#if isWelcome}
+        <div class="dev-pick-block">
+          <span class="env-lbl">SELECT YOUR DEVICE</span>
+          <div class="dev-pick-row" role="group" aria-label="Select Digitakt model">
+            <button
+              type="button"
+              class="dev-pick-btn"
+              class:active={devId === "dt2"}
+              aria-pressed={devId === "dt2"}
+              onclick={() => greipr.switchDevice("dt2")}
+            >
+              DT2 · DIGITAKT II
+            </button>
+            <button
+              type="button"
+              class="dev-pick-btn"
+              class:active={devId === "dt1"}
+              aria-pressed={devId === "dt1"}
+              onclick={() => greipr.switchDevice("dt1")}
+            >
+              DT1 · DIGITAKT
+            </button>
+          </div>
+          <span class="dev-pick-hint">
+            You can switch devices anytime in STNG → ENGINE → DEVICE.
+          </span>
+        </div>
+
         <div class="env-strip">
           <div
             class="env-cell"
@@ -558,7 +589,7 @@
             <span class="env-val">{midiStatus.toUpperCase()}</span>
           </div>
           <div class="env-cell" class:ok={dt2Connected}>
-            <span class="env-lbl">DIGITAKT II</span>
+            <span class="env-lbl">{devName.toUpperCase()}</span>
             <span class="env-val">
               {dt2Connected ? "CONNECTED" : "NOT DETECTED"}
             </span>
@@ -882,6 +913,52 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+
+  .dev-pick-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .dev-pick-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    background: #1c1c1c;
+    border: 1px solid #242424;
+  }
+
+  .dev-pick-btn {
+    min-height: 40px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 0;
+    background: #101010;
+    color: var(--fg-2);
+    font-size: var(--text-xs);
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .dev-pick-btn:hover:not(.active) {
+      background: #1a1a1a;
+      color: var(--fg-0);
+    }
+  }
+
+  .dev-pick-btn.active {
+    background: #ffffff;
+    color: #000000;
+  }
+
+  .dev-pick-hint {
+    font-family: var(--font-sans);
+    font-size: 12px;
+    color: var(--fg-2);
+    line-height: 1.35;
   }
 
   .env-lbl {

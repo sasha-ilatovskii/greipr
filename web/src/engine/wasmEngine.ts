@@ -1,6 +1,10 @@
 import { LuaFactory, type LuaEngine } from 'wasmoon';
 import glueWasmUrl from 'wasmoon/dist/glue.wasm?url';
 
+import paramSchemaLua from '@greipr-lib/param_schema.lua?raw';
+import deviceDt2Lua from '@greipr-lib/device_dt2.lua?raw';
+import deviceDt1Lua from '@greipr-lib/device_dt1.lua?raw';
+import devicesLua from '@greipr-lib/devices.lua?raw';
 import dt2ParamsLua from '@greipr-lib/dt2_params.lua?raw';
 import midiCoreLua from '@greipr-lib/midi_core.lua?raw';
 import sysexLua from '@greipr-lib/sysex.lua?raw';
@@ -39,6 +43,10 @@ export interface WasmHostCallbacks {
 }
 
 const PRELOAD_MODULES: Array<[string, string]> = [
+  ['lib.param_schema', paramSchemaLua],
+  ['lib.device_dt2', deviceDt2Lua],
+  ['lib.device_dt1', deviceDt1Lua],
+  ['lib.devices', devicesLua],
   ['lib.dt2_params', dt2ParamsLua],
   ['lib.midi_core', midiCoreLua],
   ['lib.sysex', sysexLua],
@@ -105,6 +113,7 @@ export class GreiprWasmEngine {
     }
     lua.doStringSync('__mod_src = nil');
 
+    let engineRef: GreiprWasmEngine | null = null;
     // Wire host callbacks (avoid returning JS null to wasmoon; use undefined for Lua nil)
     lua.global.set('__greipr_host', {
       send_midi_short: (portId: number, b1: number, b2: number, b3: number, len: number) => {
@@ -116,7 +125,12 @@ export class GreiprWasmEngine {
       port_name: (portId: number) => callbacks.portName(portId),
       now_ms: () => callbacks.nowMs(),
       get_bpm: () => callbacks.getBpm(),
-      on_change: (reason: string) => callbacks.onChange(reason),
+      on_change: (reason: string) => {
+        if (reason === 'device_changed') {
+          engineRef?.invalidateCatalog();
+        }
+        callbacks.onChange(reason);
+      },
       on_learn_capture: (jsonStr: string) => {
         try {
           callbacks.onLearnCapture(JSON.parse(jsonStr) as LearnCapture);
@@ -132,7 +146,12 @@ export class GreiprWasmEngine {
     `);
 
     const api = lua.global.get('__greipr_api') as Record<string, (...args: any[]) => any>;
-    return new GreiprWasmEngine(lua, api);
+    engineRef = new GreiprWasmEngine(lua, api);
+    return engineRef;
+  }
+
+  invalidateCatalog(): void {
+    this.catalogCache = null;
   }
 
   destroy(): void {
@@ -172,6 +191,9 @@ export class GreiprWasmEngine {
 
   // Config & system
   applyConfig(cfg: Partial<GreiprConfig>): void {
+    if (cfg.device !== undefined) {
+      this.catalogCache = null;
+    }
     this.api.apply_config_json(JSON.stringify(cfg));
   }
 

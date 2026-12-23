@@ -5,6 +5,7 @@ local M = {}
 local API_TIMEOUT_MS = 5000
 local API_RETRIES = 2
 local DUMP_STALL_MS = 5000
+local DUMP_MAX_RX_MS = 12000
 local RX_STALL_MS = 600
 local DUMP_RETRIES = 1
 local INTER_DUMP_GAP_MS = 120
@@ -52,6 +53,7 @@ function M.on_sysex_rx_activity(r, byte_count)
   if p and not p.pending_retry then
     if not p.rx_started_at then
       p.rx_started_at = now
+      p.expires_at = math.max(p.expires_at or 0, now + DUMP_MAX_RX_MS)
     end
     p.last_rx_at = now
   end
@@ -85,21 +87,51 @@ local function sync_queue_empty(q)
     and (not q.sample_changes or not next(q.sample_changes)))
 end
 
+local function dev_family(r)
+  return (r and r.device and r.device.sysex_family) or r.sx.FAMILY_DIGITAKT_II
+end
+
+local function dev_product_id(r)
+  return (r and r.device and r.device.product_id) or r.sx.PRODUCT_ID_DIGITAKT_II
+end
+
+local function dev_audio_tracks(r)
+  return (r and r.device and r.device.audio_tracks) or 16
+end
+
+local function dev_short_name(r)
+  return (r and r.device and r.device.short_name) or "DT2"
+end
+
 local function start_identify(r)
   r.pending_api = {}
   r.identity.status = "Identifying..."
   M.send_api_request(r, r.sx.API_DEVICE, API_RETRIES, function(args)
     local pid, name, supported_ids = r.sx.parse_device_args(args)
+    local expected_pid = dev_product_id(r)
+    local mismatch = (pid ~= nil and pid ~= expected_pid)
     r.identity.product_id = pid
     r.identity.name = name
     r.identity.supported_ids = supported_ids or {}
-    r.identity.verified = (pid == r.sx.PRODUCT_ID_DIGITAKT_II)
+    r.identity.mismatch = mismatch
+    r.identity.verified = (pid == expected_pid)
+
+    if mismatch then
+      r.config.armed = false
+      if r.broadcast_sys_feedback then
+        r:broadcast_sys_feedback("sys.armed")
+      end
+      r.identity.status = string.format("WRONG DEVICE (%s)", name or ("ID " .. tostring(pid)))
+      r.on_change("identity_mismatch")
+    end
 
     M.send_api_request(r, r.sx.API_VERSION, API_RETRIES, function(vargs)
       local build, ver = r.sx.parse_version_args(vargs)
       r.identity.build = build
       r.identity.os_version = ver
-      r.identity.status = string.format("%s OS %s", name or ("ID " .. tostring(pid)), ver or "?")
+      if not r.identity.mismatch then
+        r.identity.status = string.format("%s OS %s", name or ("ID " .. tostring(pid)), ver or "?")
+      end
       r.on_change("identified")
     end)
   end)
@@ -253,41 +285,48 @@ local function collect_from_target_list(r, target_list)
   local has_sound, has_kit, has_pattern, has_settings = false, false, false, false
   local active_trk = tonumber(r and r.active_track)
   local out_auto = is_output_ch_auto(r)
+  local audio_tracks = dev_audio_tracks(r)
 
   local function record_target(t)
     if not t then return end
     if r.meta and (r.meta.is_meta_target(t) or r.meta.is_sys_source(t)) then return end
     local param = r.dt2.BY_ID[t.parameter_id]
-    if param and param.sysex then
-      local sc = param.sysex.scope
-      if sc == "kit" and not param.sysex.trackStride then
-        needed_keys["FX:" .. param.id] = true
-        has_kit = true
-      else
-        local trk = t.track
-        if trk == "current" or (trk == "auto" and out_auto) then
-          if active_trk and active_trk >= 1 and active_trk <= 16 then
-            trk = active_trk
-          else
-            has_settings = true
-          end
+    if not param then return end
+    local sc = param.sysex and param.sysex.scope
+    if sc == "kit" and not param.sysex.trackStride then
+      needed_keys["FX:" .. param.id] = true
+      has_kit = true
+    else
+      local trk = t.track
+      if trk == "current" or (trk == "auto" and out_auto) then
+        if active_trk and active_trk >= 1 and active_trk <= 16 then
+          trk = active_trk
+        else
+          has_settings = true
         end
-        if type(trk) == "number" and trk >= 1 and trk <= 16 then
-          local key = tostring(trk) .. ":" .. param.id
-          needed_keys[key] = true
-          if sc == "sound" then
+      end
+      if type(trk) == "number" and trk >= 1 and trk <= 16 then
+        local key = tostring(trk) .. ":" .. param.id
+        needed_keys[key] = true
+        local is_midi_track = (trk > audio_tracks)
+        local eff_sx = is_midi_track and (param.midi_sysex or param.sysex) or param.sysex
+        local eff_sc = eff_sx and eff_sx.scope
+        if eff_sc == "sound" then
+          if trk <= audio_tracks then
             has_sound = true
             if not seen_tracks[trk] then
               seen_tracks[trk] = true
               sound_tracks[#sound_tracks + 1] = trk
             end
-          elseif sc == "kit" then
+          else
             has_kit = true
-          elseif sc == "pattern" then
-            has_pattern = true
-          elseif sc == "settings" then
-            has_settings = true
           end
+        elseif eff_sc == "midi_kit" or eff_sc == "kit" then
+          has_kit = true
+        elseif eff_sc == "pattern" then
+          has_pattern = true
+        elseif eff_sc == "settings" then
+          has_settings = true
         end
       end
     end
@@ -348,10 +387,10 @@ function M.dispatch_pending_sync(r, now)
     local trk = tracks[1]
     p.current_track = trk
     if trk then
-      r.send_midi(r.config.dt2_port, r.sx.build_dump_request(r.sx.KIT_TRACK_SOUND_REQUEST, trk - 1))
+      r.send_midi(r.config.dt2_port, r.sx.build_dump_request(r.sx.KIT_TRACK_SOUND_REQUEST, trk - 1, dev_family(r)))
     end
   else
-    r.send_midi(r.config.dt2_port, r.sx.build_dump_request(p.request_type, p.expected_slot or 0))
+    r.send_midi(r.config.dt2_port, r.sx.build_dump_request(p.request_type, p.expected_slot or 0, dev_family(r)))
   end
 end
 
@@ -480,15 +519,29 @@ function M.check_timeouts(r)
       q.track_change = nil
       local at = tc.track
       r.active_track_syncing = at
-      r.pending_sync = {
-        kind = "active",
-        pending_tracks = { [at] = true },
-        needed_keys = nil,
-        extracted_count = 0,
-        retries_left = (tc.track_poll == true) and 0 or DUMP_RETRIES,
-        silent = true,
-        track_poll = tc.track_poll == true,
-      }
+      if at > dev_audio_tracks(r) then
+        -- DT1 MIDI tracks (9..16) live in Active Kit (0x6A), not Track Sound (0x6B)
+        r.pending_sync = {
+          kind = "dump",
+          request_type = r.sx.ACTIVE_KIT_REQUEST,
+          expected_type = r.sx.ACTIVE_KIT_RESPONSE,
+          expected_slot = nil,
+          needed_keys = nil,
+          retries_left = (tc.track_poll == true) and 0 or DUMP_RETRIES,
+          silent = true,
+          track_poll = tc.track_poll == true,
+        }
+      else
+        r.pending_sync = {
+          kind = "active",
+          pending_tracks = { [at] = true },
+          needed_keys = nil,
+          extracted_count = 0,
+          retries_left = (tc.track_poll == true) and 0 or DUMP_RETRIES,
+          silent = true,
+          track_poll = tc.track_poll == true,
+        }
+      end
       M.dispatch_pending_sync(r, now)
       return
     elseif dispatch_sample_change(r, now) then
@@ -564,7 +617,7 @@ function M.check_timeouts(r)
 end
 
 function M.get_sysex_stream_spec(r, family, dump_type, slot)
-  if family ~= r.sx.FAMILY_DIGITAKT_II then
+  if family ~= dev_family(r) then
     return false
   end
   if dump_type ~= r.sx.PATTERN_KIT_RESPONSE
@@ -599,7 +652,7 @@ function M.get_sysex_stream_spec(r, family, dump_type, slot)
 
   -- General syncs cache all known parameters for newly added mappings.
   local needed = pending and pending.sample_change and pending.needed_keys or nil
-  local spec = r.sx.build_watch_map(dump_type, r.dt2.PARAMETERS, needed, track_hint)
+  local spec = r.sx.build_watch_map(dump_type, r.dt2.PARAMETERS, needed, track_hint, r.device or r.dt2)
   if pending then
     if pending.kind == "dump" then
       pending.stream_spec = spec
@@ -611,7 +664,7 @@ function M.get_sysex_stream_spec(r, family, dump_type, slot)
 end
 
 function M.apply_settings_frame(r, frame)
-  local mcfg = r.sx.extract_midi_config_from_settings(frame)
+  local mcfg = r.sx.extract_midi_config_from_settings(frame, r.device or r.dt2)
   if not mcfg then return false end
   r.config.auto_channel = mcfg.auto_channel
   r.config.fx_channel = mcfg.fx_channel
@@ -638,11 +691,11 @@ local function apply_sample_sync(r, pending, frame, now)
   if job.cancelled or pending.sample_selections ~= r.sample_selections or (jobs and jobs[job.source]) then return end
 
   if not job.track then
-    local midi = r.sx.extract_midi_channels_from_settings(frame)
+    local midi = r.sx.extract_midi_channels_from_settings(frame, r.device or r.dt2)
     local output = midi and midi.port_config and midi.port_config.output_ch
     local track
     if output == "auto" and job.channel == midi.auto_channel then
-      track = r.sx.extract_active_track_from_settings(frame)
+      track = r.sx.extract_active_track_from_settings(frame, r.device or r.dt2)
       job.on_auto = true
     elseif output == "trk" then
       for t, channel in ipairs(midi.track_channels) do
@@ -653,7 +706,7 @@ local function apply_sample_sync(r, pending, frame, now)
       end
     end
     if not track then return end
-    local pattern = r.sx.extract_active_pattern_from_settings(frame)
+    local pattern = r.sx.extract_active_pattern_from_settings(frame, r.device or r.dt2)
     if pattern ~= nil and r.current_pattern ~= nil and pattern ~= r.current_pattern then
       M.reset_sample_selections(r)
       r.nudge_cursors = {}
@@ -672,7 +725,7 @@ local function apply_sample_sync(r, pending, frame, now)
 
   local track = job.track
   if job.on_auto and track ~= r.active_track then return end
-  local values = r.sx.extract_values_from_frame(frame, frame.params or r.dt2.PARAMETERS, pending.needed_keys)
+  local values = r.sx.extract_values_from_frame(frame, frame.params or r.dt2.PARAMETERS, pending.needed_keys, r.device or r.dt2)
   local selection = values and sample_selection(values, track) or nil
   local previous = r.sample_selections[track]
   r.sample_selections[track] = selection
@@ -714,7 +767,7 @@ function M.handle_sysex(r, frame)
     end
     return
   end
-  if frame.kind ~= "dump" or frame.family ~= r.sx.FAMILY_DIGITAKT_II then
+  if frame.kind ~= "dump" or frame.family ~= dev_family(r) then
     return
   end
 
@@ -749,6 +802,14 @@ function M.handle_sysex(r, frame)
     if not pending then
       return
     end
+    r.last_corrupt_info = string.format(
+      "type=0x%02x slot=%s len=%s chk=%s cnt=%s",
+      tonumber(frame.type) or 0,
+      tostring(frame.slot),
+      tostring(frame.raw_len),
+      tostring(frame.checksum_ok),
+      tostring(frame.count_ok)
+    )
     if r.sync_stats then
       r.sync_stats.rx_corrupt = (r.sync_stats.rx_corrupt or 0) + 1
     end
@@ -776,7 +837,7 @@ function M.handle_sysex(r, frame)
 
   local extract_params = frame.params or r.dt2.PARAMETERS
   -- Extract ALL known parameters from this dump so `last_sync_pool` caches the full frame
-  local values, err = r.sx.extract_values_from_frame(frame, extract_params, nil)
+  local values, err = r.sx.extract_values_from_frame(frame, extract_params, nil, r.device or r.dt2)
   if not values then
     if not pending then
       return
@@ -844,7 +905,7 @@ function M.handle_sysex(r, frame)
   local at_changed = false
   if is_settings then
     M.apply_settings_frame(r, frame)
-    local ap = r.sx.extract_active_pattern_from_settings(frame)
+    local ap = r.sx.extract_active_pattern_from_settings(frame, r.device or r.dt2)
     if ap ~= nil then
       r.last_sync_slot = ap
       if r.pending_pc_settle_at == nil then
@@ -856,7 +917,7 @@ function M.handle_sysex(r, frame)
       end
     end
     local prev_at = r.active_track
-    local at = r.sx.extract_active_track_from_settings(frame)
+    local at = r.sx.extract_active_track_from_settings(frame, r.device or r.dt2)
     if at ~= nil then
       r.active_track = at
       at_changed = (prev_at ~= at)
@@ -1007,15 +1068,27 @@ end
 function M.get_diagnostics(r)
   local mcfg = r.dt2_midi_config
   local connected = r:is_dt2_connected()
+  local short_name = dev_short_name(r)
   if not connected then
-    return { ready = false, ok = false, connected = false, issues = { "DT2 MUST BE P1" } }
+    return { ready = false, ok = false, connected = false, wrong_device = false, issues = { short_name .. " MUST BE P1" } }
+  end
+  if r.identity and r.identity.mismatch then
+    local hw = r.identity.name or ("PID " .. tostring(r.identity.product_id))
+    return {
+      ready = false,
+      ok = false,
+      connected = true,
+      wrong_device = true,
+      hw_device_name = hw,
+      issues = { string.format("WRONG DEVICE (HW: %s, CFG: %s) — switch in Settings", hw, short_name) },
+    }
   end
   if not mcfg then
     if r.boot_sync_failed then
       local msg = r.boot_sync_error or "SYNC TIMEOUT"
-      return { ready = false, ok = false, connected = true, error = true, issues = { msg } }
+      return { ready = false, ok = false, connected = true, wrong_device = false, error = true, issues = { msg } }
     end
-    return { ready = false, ok = false, connected = true, issues = { "NEED 0x54 SYNC (K3)" } }
+    return { ready = false, ok = false, connected = true, wrong_device = false, issues = { "NEED 0x54 SYNC (K3)" } }
   end
   local issues = {}
   if r.boot_sync_failed and r.boot_sync_error then
@@ -1256,9 +1329,10 @@ function M.request_snapshot(r, slot, opts)
 
   if not force_full and mode == "active" then
     local tracks = info.sound_tracks
+    local audio_tracks = dev_audio_tracks(r)
     if #tracks == 0 and not has_mappings then
       tracks = {}
-      for t = 1, 16 do tracks[t] = t end
+      for t = 1, audio_tracks do tracks[t] = t end
     end
     if #tracks > 0 then
       local pending_tracks = {}
@@ -1272,6 +1346,20 @@ function M.request_snapshot(r, slot, opts)
         retries_left = DUMP_RETRIES,
       }
       r.last_sync_status = string.format("Syncing ACT (%d)...", #tracks)
+      M.dispatch_pending_sync(r, now)
+      r.on_change("sync_requested")
+      return
+    elseif info.has_kit and not info.has_pattern then
+      r.pending_sync = {
+        kind = "dump",
+        request_type = use_active_buf and r.sx.ACTIVE_KIT_REQUEST or r.sx.KIT_REQUEST,
+        expected_type = use_active_buf and r.sx.ACTIVE_KIT_RESPONSE or r.sx.KIT_RESPONSE,
+        expected_slot = use_active_buf and nil or slot,
+        needed_keys = has_mappings and info.needed_keys or nil,
+        follow_up = (info.has_settings or need_settings_cfg) and make_settings_req() or nil,
+        retries_left = DUMP_RETRIES,
+      }
+      r.last_sync_status = use_active_buf and "Syncing Kit..." or ("Syncing Kit " .. r.sx.format_slot(slot) .. "...")
       M.dispatch_pending_sync(r, now)
       r.on_change("sync_requested")
       return

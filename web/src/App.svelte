@@ -126,7 +126,7 @@
         class="top-action sync-btn"
         class:is-syncing={snap?.sync.active}
         onclick={() => greipr.requestSync()}
-        title="Read-only SysEx sync from Digitakt II"
+        title="Read-only SysEx sync from {greipr.catalog?.device?.name ?? 'Digitakt II'}"
       >
         {snap?.sync.active ? "SYNC..." : "SYNC"}
       </button>
@@ -158,7 +158,7 @@
         {#if diagIssueCount > 0}
           <span class="diag-badge">{diagIssueCount}</span>
         {:else if !snap?.dt2_connected}
-          <span class="dt2-dot" title="Digitakt II not connected"></span>
+          <span class="dt2-dot" title="{greipr.catalog?.device?.name ?? 'Digitakt II'} not connected"></span>
         {/if}
       </button>
     </div>

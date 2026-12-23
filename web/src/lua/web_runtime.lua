@@ -3,6 +3,7 @@
 -- snapshots/commands and zero-allocation fast paths for MIDI TX/RX.
 
 local dt2_params = require("lib.dt2_params")
+local devices = require("lib.devices")
 local midi_core = require("lib.midi_core")
 local sysex = require("lib.sysex")
 local router_mod = require("lib.router")
@@ -266,6 +267,7 @@ local function normalize_profile_from_json(data)
   end
   return {
     schema = tonumber(data.schema) or 2,
+    device = type(data.device) == "string" and data.device ~= "" and data.device or nil,
     updated_at = tonumber(data.updated_at),
     mappings = type(data.mappings) == "table" and data.mappings or {},
     feedback_rules = type(data.feedback_rules) == "table" and data.feedback_rules or {},
@@ -302,6 +304,19 @@ function M.create(host)
   local learn_mode = nil
   local reading_settings = false
   local last_sync_at = nil
+  local cached_snaps_out = nil
+
+  local LIVE_ONLY_REASONS = {
+    routed = true,
+    dt2_cc = true,
+    audition = true,
+    morph_changed = true,
+    meta_action = true,
+    learn_captured = true,
+    learn_probing = true,
+    dt2_during_learn = true,
+    sync_progress = true,
+  }
 
   local function send_midi(port_id, bytes)
     if not bytes or #bytes == 0 then return end
@@ -345,6 +360,9 @@ function M.create(host)
       return 120
     end,
     on_change = function(reason)
+      if not LIVE_ONLY_REASONS[reason] then
+        cached_snaps_out = nil
+      end
       if reason == "sync_ok" or reason == "sync_timeout" or reason == "sync_error" then
         reading_settings = false
         if reason == "sync_ok" then
@@ -422,19 +440,21 @@ function M.create(host)
   -- ---------------------------------------------------------------------------
 
   function api.get_catalog_json()
+    local cur_dt2 = router.dt2 or dt2_params
+    local cur_dev = router.device or devices.get("dt2")
     local sections = as_array({})
-    for _, sec in ipairs(dt2_params.SECTIONS) do
+    for _, sec in ipairs(cur_dt2.SECTIONS) do
       local params = as_array({})
-      for _, p in ipairs(dt2_params.BY_SECTION[sec.id] or {}) do
-        local pmin, pmax = dt2_params.domain(p)
+      for _, p in ipairs(cur_dt2.BY_SECTION[sec.id] or {}) do
+        local pmin, pmax = cur_dt2.domain(p)
         local vals = nil
-        if dt2_params.is_discrete_list(p) then
+        if cur_dt2.is_discrete_list(p) then
           vals = as_array({})
           for i, entry in ipairs(p.values) do
             vals[i] = { short = entry.short or entry.label, label = entry.label or entry.short }
           end
         end
-        local mviews = dt2_params.machine_views(p)
+        local mviews = cur_dt2.machine_views(p)
         local machines = nil
         if mviews then
           machines = as_array({})
@@ -466,6 +486,7 @@ function M.create(host)
           short = p.short,
           cc = p.cc,
           is_fx = p.is_fx == true,
+          track_kind = p.track_kind,
           kind = p.kind or "continuous",
           min = pmin,
           max = pmax,
@@ -482,6 +503,7 @@ function M.create(host)
         id = sec.id,
         label = sec.label or sec.id,
         is_fx = sec.is_fx == true,
+        track_kind = sec.track_kind,
         params = params,
       }
     end
@@ -520,29 +542,46 @@ function M.create(host)
       }
     end
 
+    local avail = as_array({})
+    for i, d in ipairs(devices.list()) do
+      avail[i] = { id = d.id, short_name = d.short_name, name = d.name }
+    end
+
     return encode_json({
+      device = {
+        id = cur_dev.id,
+        name = cur_dev.name,
+        short_name = cur_dev.short_name,
+        product_id = cur_dev.product_id,
+        audio_tracks = cur_dev.audio_tracks,
+        total_tracks = cur_dev.total_tracks,
+        track_labels = as_array(cur_dev.track_labels or cur_dt2.TRACK_LABELS),
+        track_long_labels = as_array(cur_dev.track_long_labels or cur_dt2.TRACK_LONG_LABELS),
+      },
+      available_devices = avail,
       dt2_sections = sections,
       meta_actions = meta_actions,
       sys_states = sys_states,
       glide_rates = as_array(GLIDE_RATES),
       enc_scales = as_array(ENC_SCALES),
-      p01_source_ccs = as_array(midi_core.P01_SOURCE_CCS),
+      p01_source_ccs = as_array(cur_dev.p01_source_ccs or midi_core.P01_SOURCE_CCS),
       p01_default_cc = midi_core.P01_DEFAULT_CC,
     })
   end
 
   function api.format_param_value(param_id, raw_val, machine_id)
+    local cur_dt2 = router.dt2 or dt2_params
     if raw_val == nil then return "--" end
     local sys_def = meta_engine.SYS_BY_ID[param_id]
     if sys_def then
-      return dt2_params.format_label(sys_def, raw_val)
+      return cur_dt2.format_label(sys_def, raw_val)
     end
-    local p = dt2_params.BY_ID[param_id]
+    local p = cur_dt2.BY_ID[param_id]
     if not p then return tostring(raw_val) end
     if machine_id and machine_id ~= "" and p.machine_specs and p.machine_specs[machine_id] then
-      return dt2_params.format_label(p.machine_specs[machine_id], raw_val)
+      return cur_dt2.format_label(p.machine_specs[machine_id], raw_val)
     end
-    return dt2_params.format_label(p, raw_val)
+    return cur_dt2.format_label(p, raw_val)
   end
 
   -- ---------------------------------------------------------------------------
@@ -550,10 +589,12 @@ function M.create(host)
   -- ---------------------------------------------------------------------------
 
   local function format_target_short(t)
+    local cur_dt2 = router.dt2 or dt2_params
+    local cur_dev = router.device or devices.get("dt2")
     if meta_engine.is_meta_target(t) then
       return meta_engine.format_target(t)
     end
-    local p = dt2_params.BY_ID[t.parameter_id]
+    local p = cur_dt2.BY_ID[t.parameter_id]
     local pname = p and p.short or tostring(t.parameter_id or "?")
     local tprefix
     if t.track == "fx" then
@@ -563,7 +604,12 @@ function M.create(host)
     elseif t.track == "current" then
       tprefix = "CUR"
     else
-      tprefix = "T" .. tostring(t.track or 1)
+      local n = tonumber(t.track)
+      if n and n > (cur_dev.audio_tracks or 16) and cur_dt2.format_track_code then
+        tprefix = cur_dt2.format_track_code(n)
+      else
+        tprefix = "T" .. tostring(t.track or 1)
+      end
     end
     return tprefix .. " " .. pname
   end
@@ -596,8 +642,9 @@ function M.create(host)
           formatted = "S" .. tostring(raw_val)
         end
       else
+        local cur_dt2 = router.dt2 or dt2_params
         local key = router:state_key(t)
-        local p = dt2_params.BY_ID[t.parameter_id]
+        local p = cur_dt2.BY_ID[t.parameter_id]
         if key and router.param_state then
           raw_val = router.param_state[key]
         end
@@ -605,8 +652,8 @@ function M.create(host)
           section = p.section or ""
           bipolar = (p.display_offset or 0) ~= 0
           if raw_val ~= nil then
-            formatted = dt2_params.format_short(p, raw_val)
-            norm = dt2_params.normalize(p, raw_val)
+            formatted = cur_dt2.format_short(p, raw_val)
+            norm = cur_dt2.normalize(p, raw_val)
           end
         elseif raw_val ~= nil then
           formatted = tostring(raw_val)
@@ -641,6 +688,7 @@ function M.create(host)
     end
 
     local cfg = {
+      device = router.config.device or "dt2",
       dt2_port = router.config.dt2_port,
       armed = router.config.armed == true,
       auto_channel = router.config.auto_channel or 10,
@@ -766,25 +814,26 @@ function M.create(host)
       local src = rule.source or {}
       local src_val = nil
       local src_formatted = "--"
+      local cur_dt2 = router.dt2 or dt2_params
       local smin, smax = 0, 127
       local src_label = ""
       if meta_engine.is_sys_source(src) then
         local sdef = meta_engine.SYS_BY_ID[src.parameter_id]
         src_val = meta_engine.get_sys_value(router, src.parameter_id)
         if sdef then
-          smin, smax = dt2_params.domain(sdef)
-          src_formatted = dt2_params.format_short(sdef, src_val)
+          smin, smax = cur_dt2.domain(sdef)
+          src_formatted = cur_dt2.format_short(sdef, src_val)
           src_label = "SYS " .. sdef.short
         end
       else
         local key = router:state_key(src)
-        local p = dt2_params.BY_ID[src.parameter_id]
+        local p = cur_dt2.BY_ID[src.parameter_id]
         if key and router.param_state then
           src_val = router.param_state[key]
         end
         if p then
-          smin, smax = dt2_params.domain(p)
-          src_formatted = dt2_params.format_short(p, src_val)
+          smin, smax = cur_dt2.domain(p)
+          src_formatted = cur_dt2.format_short(p, src_val)
         end
         src_label = format_target_short(src)
       end
@@ -839,57 +888,75 @@ function M.create(host)
     end
 
     -- Snapshots (0 = LS, 1..4 = S1..S4)
-    local snaps_out = as_array({})
-    for slot = 0, 4 do
-      local s = router.snapshots and router.snapshots[slot] or nil
-      local excl = (slot >= 1 and s and s.excluded) or nil
-      local entries = as_array({})
-      local active_cnt = 0
-      if s and type(s.values) == "table" then
-        for k, raw_v in pairs(s.values) do
-          local t = s.targets and s.targets[k] or nil
-          local trk, pid
-          if t then
-            trk, pid = t.track, t.parameter_id
+    local snaps_out = cached_snaps_out
+    if not snaps_out then
+      snaps_out = as_array({})
+      for slot = 0, 4 do
+        local s = router.snapshots and router.snapshots[slot] or nil
+        local excl = (slot >= 1 and s and s.excluded) or nil
+        local entries = as_array({})
+        local active_cnt = 0
+        local cnt = 0
+        local skip_entries = false
+        if slot == 0 and s and type(s.values) == "table" then
+          if type(s.count) == "number" then
+            cnt = s.count
           else
-            trk, pid = parse_snap_key(k)
+            for _ in pairs(s.values) do cnt = cnt + 1 end
           end
-          local p = pid and dt2_params.BY_ID[pid] or nil
-          local fmt_v = p and dt2_params.format_short(p, raw_v) or tostring(raw_v)
-          local is_excl = (excl ~= nil and excl[k] == true)
-          if not is_excl then active_cnt = active_cnt + 1 end
-          local lbl = t and format_target_short(t)
-            or (trk and pid and format_target_short({ track = trk, parameter_id = pid }))
-            or tostring(k)
-          entries[#entries + 1] = {
-            key = k,
-            track = trk or 1,
-            parameter_id = pid or tostring(k),
-            label = lbl,
-            section = (p and p.section) or "",
-            value = raw_v,
-            formatted_val = fmt_v,
-            excluded = is_excl,
-            _ord = snap_track_order(trk),
-          }
+          if cnt > 64 then
+            skip_entries = true
+            active_cnt = cnt
+          end
         end
-        table.sort(entries, function(a, b)
-          if a._ord ~= b._ord then return a._ord < b._ord end
-          if a.section ~= b.section then return a.section < b.section end
-          return a.parameter_id < b.parameter_id
-        end)
-        for i = 1, #entries do entries[i]._ord = nil end
+        if not skip_entries and s and type(s.values) == "table" then
+          for k, raw_v in pairs(s.values) do
+            local t = s.targets and s.targets[k] or nil
+            local trk, pid
+            if t then
+              trk, pid = t.track, t.parameter_id
+            else
+              trk, pid = parse_snap_key(k)
+            end
+            local cur_dt2 = router.dt2 or dt2_params
+            local p = pid and cur_dt2.BY_ID[pid] or nil
+            local fmt_v = p and cur_dt2.format_short(p, raw_v) or tostring(raw_v)
+            local is_excl = (excl ~= nil and excl[k] == true)
+            if not is_excl then active_cnt = active_cnt + 1 end
+            local lbl = t and format_target_short(t)
+              or (trk and pid and format_target_short({ track = trk, parameter_id = pid }))
+              or tostring(k)
+            entries[#entries + 1] = {
+              key = k,
+              track = trk or 1,
+              parameter_id = pid or tostring(k),
+              label = lbl,
+              section = (p and p.section) or "",
+              value = raw_v,
+              formatted_val = fmt_v,
+              excluded = is_excl,
+              _ord = snap_track_order(trk),
+            }
+          end
+          table.sort(entries, function(a, b)
+            if a._ord ~= b._ord then return a._ord < b._ord end
+            if a.section ~= b.section then return a.section < b.section end
+            return a.parameter_id < b.parameter_id
+          end)
+          for i = 1, #entries do entries[i]._ord = nil end
+          cnt = #entries
+        end
+        snaps_out[slot + 1] = {
+          slot = slot,
+          label = (slot == 0) and "LS" or ("S" .. tostring(slot)),
+          filled = (s ~= nil and cnt > 0),
+          count = cnt,
+          active_count = active_cnt,
+          ts = (s and s.ts) or 0,
+          entries = entries,
+        }
       end
-      local cnt = #entries
-      snaps_out[slot + 1] = {
-        slot = slot,
-        label = (slot == 0) and "LS" or ("S" .. tostring(slot)),
-        filled = (s ~= nil and cnt > 0),
-        count = cnt,
-        active_count = active_cnt,
-        ts = (s and s.ts) or 0,
-        entries = entries,
-      }
+      cached_snaps_out = snaps_out
     end
 
     -- Diagnostics
@@ -899,6 +966,8 @@ function M.create(host)
       ready = diag.ready == true,
       ok = diag.ok == true,
       connected = diag.connected ~= false,
+      wrong_device = diag.wrong_device == true,
+      hw_device_name = diag.hw_device_name,
       error = diag.error,
       issues = as_array(diag.issues or {}),
       auto_channel = mcfg and mcfg.auto_channel or nil,
@@ -935,9 +1004,10 @@ function M.create(host)
             if k then
               local existing = snap_params_map[k]
               if not existing then
-                local p = dt2_params.BY_ID[t.parameter_id]
+                local cur_dt2 = router.dt2 or dt2_params
+                local p = cur_dt2.BY_ID[t.parameter_id]
                 local raw_v = router.param_state and router.param_state[k]
-                local fmt_v = p and dt2_params.format_short(p, raw_v) or (raw_v ~= nil and tostring(raw_v) or "--")
+                local fmt_v = p and cur_dt2.format_short(p, raw_v) or (raw_v ~= nil and tostring(raw_v) or "--")
                 local entry = {
                   key = k,
                   track = t.track,
@@ -961,18 +1031,29 @@ function M.create(host)
     end
 
     local dt2_info = router.dt2_device_info or {}
+    local ident = router.identity or {}
+    local cur_dev = router.device or devices.get("dt2")
 
     return encode_json({
       now_ms = now,
       config = cfg,
+      device = {
+        id = cur_dev.id,
+        name = cur_dev.name,
+        short_name = cur_dev.short_name,
+        audio_tracks = cur_dev.audio_tracks,
+        total_tracks = cur_dev.total_tracks,
+      },
       dirty = router.dirty == true,
       active_track = router.active_track,
       active_snap_slot = router.active_snap_slot or 1,
       dt2_connected = router:is_dt2_connected() == true,
       dt2_device_info = {
-        name = dt2_info.name or router.dt2_name,
-        os = dt2_info.os or router.dt2_os,
-        build = dt2_info.build or router.dt2_build,
+        name = dt2_info.name or router.dt2_name or ident.name,
+        os = dt2_info.os or router.dt2_os or ident.os_version,
+        build = dt2_info.build or router.dt2_build or ident.build,
+        mismatch = ident.mismatch == true,
+        verified = ident.verified == true,
       },
       sync = {
         active = sync_active,
@@ -1026,7 +1107,8 @@ function M.create(host)
   end
 
   function api.set_armed(val)
-    router:set_armed(val == true)
+    local ok = router:set_armed(val == true)
+    return ok == true
   end
 
   function api.set_active_snap_slot(slot)
@@ -1034,6 +1116,7 @@ function M.create(host)
   end
 
   function api.capture_snapshot(slot)
+    cached_snaps_out = nil
     local snap = router:capture_snapshot(tonumber(slot) or 1)
     return snap and snap.count or 0
   end
@@ -1043,20 +1126,24 @@ function M.create(host)
   end
 
   function api.clear_snapshot(slot)
+    cached_snaps_out = nil
     router:clear_snapshot(tonumber(slot) or 1)
   end
 
   function api.set_snapshot_key_excluded(slot, key, excluded)
+    cached_snaps_out = nil
     local ok, reason = router:set_snapshot_key_excluded(tonumber(slot) or 1, key, excluded == true)
     return encode_json({ ok = ok == true, reason = reason or "" })
   end
 
   function api.toggle_snapshot_key_excluded(slot, key)
+    cached_snaps_out = nil
     local ok, reason = router:toggle_snapshot_key_excluded(tonumber(slot) or 1, key)
     return encode_json({ ok = ok == true, reason = reason or "" })
   end
 
   function api.remove_snapshot_key(slot, key)
+    cached_snaps_out = nil
     return router:remove_snapshot_key(tonumber(slot) or 1, key) == true
   end
 
@@ -1089,12 +1176,8 @@ function M.create(host)
   function api.request_settings(run_sync)
     reading_settings = true
     router:request_settings({
-      on_done = function(ok)
-        reading_settings = false
-        if ok and run_sync then
-          router:request_snapshot(router.config.sync_slot or 0)
-        end
-      end,
+      force = true,
+      sync_on_ok = (run_sync == true),
     })
   end
 
@@ -1103,7 +1186,7 @@ function M.create(host)
     if mode and mode ~= "" then
       opts.mode = mode
     end
-    router:request_snapshot(router.config.sync_slot or 0, opts)
+    router:request_snapshot(nil, opts)
   end
 
   function api.run_startup_check()
@@ -1127,7 +1210,8 @@ function M.create(host)
           router:set_morph(n, { slot = t.meta_arg })
         end
       else
-        local param = dt2_params.BY_ID[t.parameter_id]
+        local cur_dt2 = router.dt2 or dt2_params
+        local param = cur_dt2.BY_ID[t.parameter_id]
         local lo, hi = router:mapping_output_range(param, t.min, t.max)
         local range = { min = lo, max = hi, curve = t.curve, invert = t.invert }
         local out_val = midi_core.target_value(n, range, router:target_substeps(param))
@@ -1241,8 +1325,9 @@ function M.create(host)
       src = { track = t1.track, parameter_id = t1.parameter_id }
     end
     local dst_type = (m.source.type == "note") and "note" or "cc"
+    local cur_dt2 = router.dt2 or dt2_params
     local is_toggle = (t1.mode == "toggle")
-      or (t1.parameter_id and dt2_params.BY_ID[t1.parameter_id] and dt2_params.BY_ID[t1.parameter_id].kind == "toggle")
+      or (t1.parameter_id and cur_dt2.BY_ID[t1.parameter_id] and cur_dt2.BY_ID[t1.parameter_id].kind == "toggle")
     local rule = router:add_feedback_rule({
       enabled = true,
       source = src,
@@ -1412,6 +1497,7 @@ function M.create(host)
   -- ---------------------------------------------------------------------------
 
   function api.load_profile_json(profile_json, active_name, dirty_flag)
+    cached_snaps_out = nil
     local raw = decode_json(profile_json)
     local data = normalize_profile_from_json(raw)
     if active_name ~= nil then
@@ -1507,5 +1593,8 @@ function M.create(host)
 
   return api
 end
+
+M.encode_json = encode_json
+M.decode_json = decode_json
 
 return M

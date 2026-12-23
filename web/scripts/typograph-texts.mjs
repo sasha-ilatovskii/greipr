@@ -16,6 +16,7 @@ Typograf.addRule({
     let out = text;
     const phrases = [
       [/\bDigitakt II\b/g, `Digitakt${NBSP}II`],
+      [/\bDigitakt I\b/g, `Digitakt${NBSP}I`],
       [/\bmonome norns\b/g, `monome${NBSP}norns`],
       [/\bWeb MIDI\b/g, `Web${NBSP}MIDI`],
       [/\bMIDI CC\b/g, `MIDI${NBSP}CC`],
@@ -50,7 +51,7 @@ Typograf.addRule({
       out = out.replace(re, rep);
     }
     out = out.replace(
-      /\b(EDIT LIST|SYNC MODE|BOOT SYNC|TRK POLL|REL INIT|SYNC ON PC|CLOCK SRC|TAP TEMPO|VERIFIED OK|ON RELEASE|CYCLE WRAP|ENC STEP|NUDGE STEP|AUTO CH|TRK CH|NO MIDI SOURCE|GUIDE & DEMO|DEMO SHOWCASE)\b/g,
+      /\b(EDIT LIST|SYNC MODE|BOOT SYNC|TRK POLL|REL INIT|SYNC ON PC|CLOCK SRC|TAP TEMPO|VERIFIED OK|ON RELEASE|CYCLE WRAP|ENC STEP|NUDGE STEP|AUTO CH|TRK CH|NO MIDI SOURCE|GUIDE & DEMO|DEMO SHOWCASE|TX MODE|WRONG DEVICE|DT CONFIG|DT1 \/ DT2)\b/g,
       (m) => m.replace(/ /g, NBSP),
     );
     return out;

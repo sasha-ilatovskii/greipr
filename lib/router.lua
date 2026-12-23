@@ -23,6 +23,7 @@ local mode_engine = load_local("mode_engine", "lib.mode_engine")
 local dt2_sync = load_local("dt2_sync", "lib.dt2_sync")
 local meta_engine = load_local("meta_engine", "lib.meta_engine")
 local profile_validator = load_local("profile_validator", "lib.profile_validator")
+local devices = load_local("devices", "lib.devices")
 
 local PC_SYNC_DEBOUNCE_MS = 120
 local PC_ROLLBACK_SYNC_GAP_MS = 40
@@ -45,6 +46,7 @@ end
 
 local function default_config()
   return {
+    device = devices.DEFAULT_ID,
     dt2_port = 1,
     armed = true,
     auto_channel = 10,
@@ -312,9 +314,16 @@ local function clone_feedback_rule(r, next_id, dt2)
 end
 
 function M.new(deps)
-  assert(deps and deps.dt2_params and deps.midi_core and deps.sysex, "missing required modules")
+  assert(deps and (deps.dt2_params or deps.device) and deps.midi_core and deps.sysex, "missing required modules")
+  local dev = (type(deps.device) == "table" and deps.device)
+    or (type(deps.device) == "string" and devices.get(deps.device))
+    or (deps.dt2_params and deps.dt2_params._device)
+    or devices.get(devices.DEFAULT_ID)
+  local cfg = default_config()
+  cfg.device = dev.id
   local self = setmetatable({
-    dt2 = deps.dt2_params,
+    device = dev,
+    dt2 = deps.dt2_params or dev.params,
     mc = deps.midi_core,
     sx = deps.sysex,
     meta = meta_engine,
@@ -327,7 +336,7 @@ function M.new(deps)
     unassigned_devices = deps.unassigned_devices or function() return {} end,
     on_change = deps.on_change or function() end,
 
-    config = default_config(),
+    config = cfg,
     mappings = {},
     next_mapping_id = 1,
     feedback_rules = {},
@@ -398,6 +407,7 @@ function M.new(deps)
     -- Identity / Sync state
     identity = {
       verified = false,
+      mismatch = false,
       product_id = nil,
       name = nil,
       supported_ids = {},
@@ -565,7 +575,15 @@ function Router:format_target(target)
   if target.track == "current" then
     return "Cur " .. short
   end
-  return "T" .. tostring(target.track) .. " " .. short
+  local tcode
+  local n = tonumber(target.track)
+  local audio_tracks = (self.device and self.device.audio_tracks) or 16
+  if n and n > audio_tracks and self.dt2 and self.dt2.format_track_code then
+    tcode = self.dt2.format_track_code(n)
+  else
+    tcode = "T" .. tostring(target.track)
+  end
+  return tcode .. " " .. short
 end
 
 function Router:build_mapping_name(targets)
@@ -1052,6 +1070,15 @@ end
 
 function Router:set_armed(val)
   local nxt = (val == true)
+  if nxt and self.identity and self.identity.mismatch then
+    local changed = (self.config.armed ~= false)
+    self.config.armed = false
+    self:broadcast_sys_feedback("sys.armed")
+    if changed then
+      self.on_change("armed_changed")
+    end
+    return false, "wrong_device"
+  end
   local changed = (self.config.armed ~= nxt)
   self.config.armed = nxt
   self:broadcast_sys_feedback("sys.armed")
@@ -1059,6 +1086,70 @@ function Router:set_armed(val)
     self.on_change("armed_changed")
   end
   return self.config.armed
+end
+
+function Router:set_device(device_id)
+  if not devices.exists(device_id) then
+    return false, "unknown_device"
+  end
+  local dev = devices.get(device_id)
+  if self.config.device == dev.id and self.device == dev then
+    return true
+  end
+  self:stop_learn()
+  self.config.device = dev.id
+  self.device = dev
+  self.dt2 = dev.params
+  self.config.armed = false
+  self.param_state = {}
+  self.track_machines = {}
+  self.snapshots = {}
+  self.last_sync_pool = {}
+  self.dt2_midi_config = nil
+  self.sample_selections = {}
+  self.pickup_state = {}
+  self.scale_state = {}
+  self.rel_base = {}
+  self.touch_gate_held = {}
+  self.gate_deadlines = {}
+  self.enc_accum = {}
+  self.button_held = {}
+  self.momentary_prev = {}
+  self.meta_prev = {}
+  self.attractor_state = {}
+  self.nudge_cursors = {}
+  self.nudge_gate_origins = {}
+  self.pending_pattern_rollbacks = {}
+  self.pending_pc_settle_at = nil
+  self.pending_pc_sync_at = nil
+  self.pending_sync = nil
+  self.sync_queue = {}
+  self.sync_pending_until = 0
+  self.active_track = nil
+  self.active_track_syncing = nil
+  self.current_pattern = nil
+  self.last_sync_slot = nil
+  self.last_sync_kind = nil
+  self.last_sync_status = "No sync yet"
+  self.boot_sync_failed = false
+  self.boot_sync_error = nil
+  if self.sysex_parser and self.sysex_parser.reset then
+    self.sysex_parser:reset()
+  end
+  -- Re-evaluate already-known hardware product ID against the new device
+  if self.identity then
+    if self.identity.product_id ~= nil then
+      self.identity.mismatch = (self.identity.product_id ~= dev.product_id)
+      self.identity.verified = (self.identity.product_id == dev.product_id)
+    else
+      self.identity.mismatch = false
+      self.identity.verified = false
+    end
+  end
+  self:reset_morph()
+  self:refresh_all_feedback()
+  self.on_change("device_changed")
+  return true
 end
 
 function Router:set_active_snap_slot(slot)
@@ -1604,11 +1695,19 @@ function Router:validate_profile_data(data)
     midi_core = self.mc,
     meta_engine = meta_engine,
     max_snap_params = M.MAX_SNAP_PARAMS,
+    expected_device = self.config.device or (self.device and self.device.id) or "dt2",
+    p01_source_ccs = self.device and self.device.p01_source_ccs,
   })
 end
 
 function Router:export_profile_data()
-  local out = { schema = 2, mappings = {}, feedback_rules = {}, snapshots = {} }
+  local out = {
+    schema = 2,
+    device = self.config.device or (self.device and self.device.id) or "dt2",
+    mappings = {},
+    feedback_rules = {},
+    snapshots = {},
+  }
   for i, m in ipairs(self.mappings) do
     out.mappings[i] = clone_mapping(m)
   end
@@ -1639,8 +1738,13 @@ end
 
 function Router:apply_config(cfg)
   if not cfg then return end
+  if cfg.device ~= nil and devices.exists(cfg.device) and cfg.device ~= self.config.device then
+    self:set_device(cfg.device)
+  end
   for k, v in pairs(cfg) do
-    if k == "track_channels" and type(v) == "table" then
+    if k == "device" then
+      -- handled above
+    elseif k == "track_channels" and type(v) == "table" then
       local tc = default_track_channels()
       for t = 1, 16 do
         local ch = tonumber(v[t])
@@ -2050,21 +2154,20 @@ function Router:handle_dt2_midi(bytes)
 
   if event.type == "cc" or event.type == "nrpn" then
     local is_nrpn = event.type == "nrpn"
-    if is_nrpn and event.number == SAMPLE_SELECT_NRPN then
-      -- Adjacent sample indices can emit the same Data Entry payload.
+    if is_nrpn and event.number == SAMPLE_SELECT_NRPN and (not self.device or self.device.sample_select_nrpn_quirk) then
+      -- Adjacent sample indices can emit the same Data Entry payload (DT2 quirk).
       dt2_sync.queue_sample_change(self, event.channel)
       return
     end
     local val7 = is_nrpn and ((event.value >> 7) & 0x7F) or event.value
     local fx_map = is_nrpn and self.dt2.BY_FX_NRPN or self.dt2.BY_FX_CC
-    local trk_map = is_nrpn and self.dt2.BY_TRACK_NRPN or self.dt2.BY_TRACK_CC
     local learned_target = nil
 
     local fx_list = fx_map[event.number]
     if fx_list then
       local on_fx_channel = event.channel == self.config.fx_channel
       for _, param in ipairs(fx_list) do
-        -- DT2 emits Mixer NRPNs on the selected track's channel. Their
+        -- DT1/DT2 emit Mixer NRPNs on the selected track's channel. Their
         -- addresses are distinct from track NRPNs; Mixer CCs can overlap.
         if on_fx_channel or (is_nrpn and param.section == "Mixer") then
           local norm_val = dt2_midi_state_value(self.dt2, param, event, val7)
@@ -2074,35 +2177,59 @@ function Router:handle_dt2_midi(bytes)
       end
     end
 
-    local trk_list = trk_map[event.number]
-    if trk_list then
-      local mapped_tracks = self:tracks_for_channel(event.channel)
-      for _, t in ipairs(mapped_tracks) do
-        for _, param in ipairs(trk_list) do
-          if is_sample_selector(param) then dt2_sync.invalidate_sample_selection(self, t) end
+    local function lookup_for_track(t)
+      if is_nrpn then
+        if self.dt2.get_by_track_nrpn then
+          return self.dt2.get_by_track_nrpn(event.number, t)
+        end
+        return self.dt2.BY_TRACK_NRPN[event.number]
+      end
+      if self.dt2.get_by_track_cc then
+        return self.dt2.get_by_track_cc(event.number, t)
+      end
+      return self.dt2.BY_TRACK_CC[event.number]
+    end
+
+    local mapped_tracks = self:tracks_for_channel(event.channel)
+    local first_trk_param = nil
+    for _, t in ipairs(mapped_tracks) do
+      local t_list = lookup_for_track(t)
+      if t_list then
+        for _, param in ipairs(t_list) do
+          if is_sample_selector(param) and (not self.device or self.device.sample_select_nrpn_quirk) then
+            dt2_sync.invalidate_sample_selection(self, t)
+          end
           local norm_val = dt2_midi_state_value(self.dt2, param, event, val7)
           self:set_param_state(tostring(t) .. ":" .. param.id, norm_val, true)
         end
-      end
-      if not learned_target and #mapped_tracks > 0 and trk_list[1] then
-        local param = trk_list[1]
-        learned_target = { track = mapped_tracks[1], parameter_id = param.id, param = param, value = dt2_midi_value(param, event, val7) }
-      end
-    end
-
-    if self.config.auto_channel and event.channel == self.config.auto_channel and trk_list then
-      local at = tonumber(self.active_track)
-      for _, param in ipairs(trk_list) do
-        if is_sample_selector(param) then dt2_sync.invalidate_sample_selection(self, at) end
-        local norm_val = dt2_midi_state_value(self.dt2, param, event, val7)
-        self:set_param_state("AUTO:" .. param.id, norm_val, true)
-        if at and at >= 1 and at <= 16 then
-          self:set_param_state(tostring(at) .. ":" .. param.id, norm_val, true)
+        if not first_trk_param and t_list[1] then
+          first_trk_param = { track = mapped_tracks[1], param = t_list[1] }
         end
       end
-      if not learned_target and trk_list[1] then
-        local param = trk_list[1]
-        learned_target = { track = "auto", parameter_id = param.id, param = param, value = dt2_midi_value(param, event, val7) }
+    end
+    if not learned_target and first_trk_param then
+      local param = first_trk_param.param
+      learned_target = { track = first_trk_param.track, parameter_id = param.id, param = param, value = dt2_midi_value(param, event, val7) }
+    end
+
+    if self.config.auto_channel and event.channel == self.config.auto_channel then
+      local at = tonumber(self.active_track)
+      local auto_list = lookup_for_track(at or 1)
+      if auto_list then
+        for _, param in ipairs(auto_list) do
+          if is_sample_selector(param) and (not self.device or self.device.sample_select_nrpn_quirk) then
+            dt2_sync.invalidate_sample_selection(self, at)
+          end
+          local norm_val = dt2_midi_state_value(self.dt2, param, event, val7)
+          self:set_param_state("AUTO:" .. param.id, norm_val, true)
+          if at and at >= 1 and at <= 16 then
+            self:set_param_state(tostring(at) .. ":" .. param.id, norm_val, true)
+          end
+        end
+        if not learned_target and auto_list[1] then
+          local param = auto_list[1]
+          learned_target = { track = "auto", parameter_id = param.id, param = param, value = dt2_midi_value(param, event, val7) }
+        end
       end
     end
 
@@ -2112,7 +2239,7 @@ function Router:handle_dt2_midi(bytes)
   end
 
   -- Native Digitakt traffic above still updates state and supports DST Learn.
-  if not self.mc.is_p01_source_event(event) then return false end
+  if not self.mc.is_p01_source_event(event, self.device and self.device.p01_source_ccs) then return false end
   if self:is_echo(self.config.dt2_port, bytes) then return false end
   return self:handle_mapping_midi(self.config.dt2_port, event)
 end
