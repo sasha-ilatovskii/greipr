@@ -155,7 +155,21 @@ export interface SnapshotSlotInfo {
   entries: SnapshotSlotEntry[];
 }
 
+export type DeviceId = 'dt2' | 'dt1';
+
+export interface DeviceInfo {
+  id: DeviceId;
+  name: string;
+  short_name: string;
+  product_id?: number;
+  audio_tracks: number;
+  total_tracks: number;
+  track_labels?: string[];
+  track_long_labels?: string[];
+}
+
 export interface GreiprConfig {
+  device?: DeviceId;
   dt2_port: number;
   armed: boolean;
   auto_channel: number;
@@ -191,6 +205,8 @@ export interface Dt2Diagnostics {
   ready: boolean;
   ok: boolean;
   connected: boolean;
+  wrong_device?: boolean;
+  hw_device_name?: string | null;
   error?: string | null;
   issues: string[];
   auto_channel?: number | null;
@@ -285,6 +301,7 @@ export interface SnapshotParamEntry {
 export interface GreiprSnapshot {
   now_ms: number;
   config: GreiprConfig;
+  device?: DeviceInfo;
   dirty: boolean;
   active_track: number | null;
   active_snap_slot: number;
@@ -293,6 +310,8 @@ export interface GreiprSnapshot {
     name?: string | null;
     os?: string | null;
     build?: string | null;
+    mismatch?: boolean;
+    verified?: boolean;
   };
   sync: SyncState;
   diagnostics: Dt2Diagnostics;
@@ -341,6 +360,7 @@ export interface Dt2ParamDef {
   short: string;
   cc: number;
   is_fx: boolean;
+  track_kind?: 'audio' | 'midi' | 'both';
   kind: 'continuous' | 'toggle' | 'enum' | 'note';
   min: number;
   max: number;
@@ -357,6 +377,7 @@ export interface Dt2SectionDef {
   id: string;
   label: string;
   is_fx: boolean;
+  track_kind?: 'audio' | 'midi' | 'both';
   params: Dt2ParamDef[];
 }
 
@@ -382,6 +403,8 @@ export interface SysStateDef {
 }
 
 export interface GreiprCatalog {
+  device?: DeviceInfo;
+  available_devices?: Array<{ id: DeviceId; short_name: string; name: string }>;
   dt2_sections: Dt2SectionDef[];
   meta_actions: MetaActionDef[];
   sys_states: SysStateDef[];
@@ -393,6 +416,7 @@ export interface GreiprCatalog {
 
 export interface ProfileData {
   schema: number;
+  device?: DeviceId;
   updated_at?: number;
   mappings: Mapping[];
   feedback_rules: FeedbackRule[];
@@ -408,6 +432,7 @@ export interface ValidationReport {
 
 export interface StoredProfileMeta {
   name: string;
+  device?: DeviceId;
   updated_at: number;
   mapping_count: number;
   feedback_count: number;

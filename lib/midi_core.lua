@@ -16,13 +16,25 @@ M.P01_DEFAULT_CC = 15
 local p01_ccs = {}
 for _, cc in ipairs(M.P01_SOURCE_CCS) do p01_ccs[cc] = true end
 
-function M.is_p01_source_cc(number)
-  return p01_ccs[tonumber(number)] == true
+local p01_set_cache = setmetatable({}, { __mode = "k" })
+local function get_p01_set(allowed_list)
+  if not allowed_list then return p01_ccs end
+  local cached = p01_set_cache[allowed_list]
+  if not cached then
+    cached = {}
+    for _, cc in ipairs(allowed_list) do cached[cc] = true end
+    p01_set_cache[allowed_list] = cached
+  end
+  return cached
 end
 
-function M.is_p01_source_event(event)
+function M.is_p01_source_cc(number, allowed_list)
+  return get_p01_set(allowed_list)[tonumber(number)] == true
+end
+
+function M.is_p01_source_event(event, allowed_list)
   return event.type == "note" or event.type == "noteoff"
-    or (event.type == "cc" and M.is_p01_source_cc(event.number))
+    or (event.type == "cc" and M.is_p01_source_cc(event.number, allowed_list))
 end
 
 function M.clamp(value, min, max)
@@ -198,16 +210,16 @@ local GATE_ENC_FMT = {
 
 M.P01_GATE_TYPES = { "none", "timeout", "cc", "cc:2cm", "cc:bof", "cc:smg", "note" }
 
-function M.p01_source_error(source)
+function M.p01_source_error(source, allowed_list)
   local st = source.type or "none"
   if st == "none" then return nil end
   if tonumber(source.port) == 1 and st ~= "note"
-    and ((st ~= "cc" and st ~= "touch") or not M.is_p01_source_cc(source.number)) then
+    and ((st ~= "cc" and st ~= "touch") or not M.is_p01_source_cc(source.number, allowed_list)) then
     return "P01 source requires a note or an allowed CC"
   end
   local gt = source.gate_type or "none"
   if tonumber(source.gate_port or source.port) == 1 and gt ~= "none" and gt ~= "timeout" and gt ~= "note"
-    and ((gt ~= "cc" and not GATE_ENC_FMT[gt]) or not M.is_p01_source_cc(source.gate_number)) then
+    and ((gt ~= "cc" and not GATE_ENC_FMT[gt]) or not M.is_p01_source_cc(source.gate_number, allowed_list)) then
     return "P01 gate requires a note or an allowed CC"
   end
   return nil

@@ -395,10 +395,50 @@
   const srcMin = $derived(srcSpec?.min ?? 0);
   const srcMax = $derived(srcSpec?.max ?? 127);
 
+  function trackCodeFor(trk: TrackRef): string {
+    if (trk === "fx") return "GFX";
+    if (trk === "current") return "CUR";
+    if (trk === "auto") return "AUT";
+    if (trk === "sys") return "SYS";
+    const n = Number(trk);
+    const lbls = catalog?.device?.track_labels;
+    if (Number.isFinite(n) && n >= 1 && lbls && lbls[n - 1]) return lbls[n - 1];
+    return `T${pad2(n)}`;
+  }
+
+  function isMidiTrackNum(trk: TrackRef): boolean {
+    const n = Number(trk);
+    const audioTracks = catalog?.device?.audio_tracks ?? 16;
+    return Number.isFinite(n) && n > audioTracks;
+  }
+
+  function sectionsForTrack(trk: TrackRef) {
+    if (!catalog) return [];
+    if (trk === "fx") return catalog.dt2_sections.filter((s) => s.is_fx);
+    if (trk === "auto" || trk === "current") {
+      return catalog.dt2_sections.filter((s) => !s.is_fx);
+    }
+    if (isMidiTrackNum(trk)) {
+      return catalog.dt2_sections.filter(
+        (s) => !s.is_fx && (s.track_kind === "midi" || s.track_kind === "both"),
+      );
+    }
+    return catalog.dt2_sections.filter((s) => !s.is_fx && s.track_kind !== "midi");
+  }
+
+  function paramsForSectionAndTrack(sec: { params: Dt2ParamDef[] }, trk: TrackRef) {
+    if (trk === "fx" || trk === "auto" || trk === "current" || trk === "sys" || trk === "") {
+      return sec.params;
+    }
+    if (isMidiTrackNum(trk)) {
+      return sec.params.filter((p) => p.track_kind === "midi" || p.track_kind === "both");
+    }
+    return sec.params.filter((p) => p.track_kind !== "midi");
+  }
+
   const eligibleSections = $derived.by(() => {
     if (!catalog || !draft) return [];
-    const wantFx = draft.source.track === "fx";
-    return catalog.dt2_sections.filter((s) => s.is_fx === wantFx);
+    return sectionsForTrack(draft.source.track);
   });
 
   function toggleLearn(mode: "fdbk_src" | "fdbk_dst") {
@@ -470,18 +510,23 @@
     return map;
   });
 
-  const FDBK_TRACK_OPTIONS: SelectOption[] = [
-    { value: "", code: "---", label: "Unassigned (Select or LEARN DT2)" },
-    { value: "sys", code: "SYS", label: "System Greipr State" },
-    { value: "current", code: "CUR", label: "Active Track (Current)" },
-    { value: "auto", code: "AUT", label: "Auto Channel" },
-    { value: "fx", code: "GFX", label: "Global FX Channel" },
-    ...Array.from({ length: 16 }, (_, i) => ({
-      value: String(i + 1),
-      code: `T${pad2(i + 1)}`,
-      label: `Track ${i + 1}`,
-    })),
-  ];
+  const FDBK_TRACK_OPTIONS = $derived.by<SelectOption[]>(() => {
+    const total = catalog?.device?.total_tracks ?? 16;
+    const codes = catalog?.device?.track_labels;
+    const labels = catalog?.device?.track_long_labels;
+    return [
+      { value: "", code: "---", label: "Unassigned (Select or LEARN)" },
+      { value: "sys", code: "SYS", label: "System Greipr State" },
+      { value: "current", code: "CUR", label: "Active Track (Current)" },
+      { value: "auto", code: "AUT", label: "Auto Channel" },
+      { value: "fx", code: "GFX", label: "Global FX Channel" },
+      ...Array.from({ length: total }, (_, i) => ({
+        value: String(i + 1),
+        code: codes?.[i] ?? `T${pad2(i + 1)}`,
+        label: labels?.[i] ?? `Track ${i + 1}`,
+      })),
+    ];
+  });
 
   const FDBK_TYPE_OPTIONS: SelectOption[] = [
     { value: "note", code: "NOTE", label: "Note (Pad / Button / LED)" },
@@ -532,7 +577,7 @@
     }
     const sec = activeSectionDef;
     if (!sec) return [{ value: "", code: "---", label: "No Parameters" }];
-    return sec.params.map((p) => ({
+    return paramsForSectionAndTrack(sec, draft.source.track).map((p) => ({
       value: p.id,
       code: shortParamCode(p.id, p.short),
       label: `${fullParamLabel(p.id, p.label)} (CC ${p.cc})`,
@@ -572,11 +617,14 @@
       } else if (trk === "fx") {
         const fxSec = catalog.dt2_sections.find((s) => s.is_fx);
         if (fxSec?.params[0]) d.source.parameter_id = fxSec.params[0].id;
-      } else if (
-        !d.source.parameter_id ||
-        d.source.parameter_id.startsWith("sys.")
-      ) {
-        d.source.parameter_id = "track.mute";
+      } else {
+        const secs = sectionsForTrack(trk);
+        const curAllowed = secs.some((s) =>
+          paramsForSectionAndTrack(s, trk).some((p) => p.id === d.source.parameter_id),
+        );
+        if (!d.source.parameter_id || d.source.parameter_id.startsWith("sys.") || !curAllowed) {
+          d.source.parameter_id = "track.mute";
+        }
       }
     });
   }
@@ -612,14 +660,7 @@
       );
       return `SYS:${shortParamCode(r.source.parameter_id, st?.short)}`;
     }
-    const trk =
-      r.source.track === "fx"
-        ? "GFX"
-        : r.source.track === "current"
-          ? "CUR"
-          : r.source.track === "auto"
-            ? "AUT"
-            : `T${pad2(Number(r.source.track))}`;
+    const trk = trackCodeFor(r.source.track);
     const p = paramById.get(r.source.parameter_id);
     const sec = shortSectionCode(p?.section);
     const par = shortParamCode(r.source.parameter_id, p?.short);

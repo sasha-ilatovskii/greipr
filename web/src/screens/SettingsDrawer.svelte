@@ -9,12 +9,20 @@
   import OptionStepper from "@/components/OptionStepper.svelte";
   import NumberStepper from "@/components/NumberStepper.svelte";
   import ScrollArea from "@/components/ScrollArea.svelte";
-  import type { GreiprConfig } from "@/types/greipr";
+  import type { DeviceId, GreiprConfig } from "@/types/greipr";
 
   const snap = $derived(greipr.snapshot);
   const cfg = $derived(snap?.config);
   const diag = $derived(snap?.diagnostics);
   const devInfo = $derived(snap?.dt2_device_info);
+  const devShort = $derived(greipr.catalog?.device?.short_name ?? "DT2");
+  const devName = $derived(greipr.catalog?.device?.name ?? "Digitakt II");
+  const trackLabels = $derived(greipr.catalog?.device?.track_labels ?? null);
+
+  const DEVICE_OPTIONS: SelectOption[] = [
+    { value: "dt2", code: "DT2", label: "Digitakt II" },
+    { value: "dt1", code: "DT1", label: "Digitakt" },
+  ];
 
   type SettingsPanel = SettingsPanelId | null;
   let openPanel = $state<SettingsPanel>(null);
@@ -141,7 +149,7 @@
     ) {
       return `MIDI ${greipr.midiStatus.toUpperCase()}`;
     }
-    const dt2Tag = snap?.dt2_connected ? "DT2 OK" : "NO DT2";
+    const dt2Tag = snap?.dt2_connected ? `${devShort} OK` : `NO ${devShort}`;
     return `${assignedPortsCount}/${greipr.ports.length} · ${dt2Tag}`;
   });
 
@@ -161,7 +169,7 @@
     const pt =
       PASSTHROUGH_OPTIONS.find((o) => o.value === cfg.passthrough)?.code ??
       cfg.passthrough.toUpperCase();
-    return `${sm} · ${pc} · PT ${pt}`;
+    return `${devShort} · ${sm} · ${pc} · PT ${pt}`;
   });
 
   const clockSummary = $derived(
@@ -219,7 +227,295 @@
   <ScrollArea class="settings-body-scroll" bind:viewport={bodyEl}>
     <div class="settings-body">
       <div class="settings-stack">
-      <!-- 1. MIDI PORTS -->
+      <!-- 1. GREIPR ENGINE -->
+      <section
+        class="collapse-group"
+        data-panel="engine"
+        class:open={openPanel === "engine"}
+      >
+        <button
+          type="button"
+          class="collapse-head"
+          disabled={!cfg}
+          aria-expanded={openPanel === "engine"}
+          onclick={() => togglePanel("engine")}
+        >
+          <span class="collapse-title">ENGINE</span>
+          <span class="collapse-right">
+            <span class="collapse-summary tabular truncate">
+              {engineSummary}
+            </span>
+            <svg
+              class="collapse-chevron"
+              class:open={openPanel === "engine"}
+              viewBox="0 0 12 8"
+              width="12"
+              height="8"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M1.5 1.5L6 6L10.5 1.5"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              />
+            </svg>
+          </span>
+        </button>
+
+        {#if openPanel === "engine" && cfg}
+          <div class="collapse-body" transition:slide={{ duration: 140 }}>
+            <div class="panel-stack">
+              <div class="steppers-grid engine-steppers-grid">
+                <OptionStepper
+                  label="DEVICE"
+                  value={cfg.device ?? "dt2"}
+                  options={DEVICE_OPTIONS}
+                  onchange={(val) =>
+                    greipr.switchDevice(val as DeviceId)}
+                />
+                <OptionStepper
+                  label="SYNC MODE"
+                  value={cfg.sync_mode}
+                  options={SYNC_MODE_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      sync_mode: val as GreiprConfig["sync_mode"],
+                    })}
+                />
+                <OptionStepper
+                  label="BOOT SYNC"
+                  value={cfg.startup_sync}
+                  options={BOOT_SYNC_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      startup_sync: val as GreiprConfig["startup_sync"],
+                    })}
+                />
+                <OptionStepper
+                  label="TRK POLL"
+                  value={cfg.active_track_poll}
+                  options={TRACK_POLL_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      active_track_poll:
+                        val as GreiprConfig["active_track_poll"],
+                    })}
+                />
+                <OptionStepper
+                  label="REL INIT"
+                  value={cfg.rel_fallback}
+                  options={REL_INIT_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      rel_fallback: val as GreiprConfig["rel_fallback"],
+                    })}
+                />
+                <OptionStepper
+                  label="PASSTHRU"
+                  value={cfg.passthrough}
+                  options={PASSTHROUGH_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      passthrough: val as GreiprConfig["passthrough"],
+                    })}
+                />
+                <OptionStepper
+                  label="TX MODE"
+                  value={cfg.dt2_send_mode}
+                  options={DT2_SEND_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      dt2_send_mode: val as GreiprConfig["dt2_send_mode"],
+                    })}
+                />
+                <OptionStepper
+                  label="SYNC ON PC"
+                  value={cfg.sync_on_pc ? "on" : "off"}
+                  options={SYNC_ON_PC_OPTIONS}
+                  onchange={(val) =>
+                    greipr.updateConfig({
+                      sync_on_pc: val === "on",
+                    })}
+                />
+              </div>
+
+              <div class="info-bar" class:ok={greipr.wakeLockActive}>
+                <span>KEEP AWAKE</span>
+                <span>{greipr.wakeLockActive ? "ACTIVE" : "OFF"}</span>
+              </div>
+
+              <button
+                type="button"
+                class="flush-row-btn danger"
+                onclick={() =>
+                  greipr.askConfirm({
+                    title: "RESET ALL APP DATA?",
+                    message:
+                      "This will permanently delete all saved profiles, settings, MIDI port bindings, and the current session, then reload the app.",
+                    confirmLabel: "WIPE ALL",
+                    danger: true,
+                    onConfirm: () => greipr.resetAllAppData(),
+                  })}
+              >
+                <span>RESET ALL DATA</span>
+                <span class="row-sub">WIPE STORAGE</span>
+              </button>
+            </div>
+          </div>
+        {/if}
+      </section>
+
+      <!-- 2. DIGITAKT 0x54 DIAGNOSTICS -->
+      <section
+        class="collapse-group"
+        data-panel="dt2"
+        data-tour="stng-dt2"
+        class:open={openPanel === "dt2"}
+      >
+        <button
+          type="button"
+          class="collapse-head"
+          data-tour="stng-dt2-head"
+          aria-expanded={openPanel === "dt2"}
+          onclick={() => togglePanel("dt2")}
+        >
+          <span class="collapse-title">{devShort} CONFIG (0x54)</span>
+          <span class="collapse-right">
+            <span
+              class="collapse-summary tabular truncate"
+              class:is-ok={Boolean(diag?.ready && diag?.ok)}
+              class:is-warn={(diag?.issues.length ?? 0) > 0}
+            >
+              {dt2Summary}
+            </span>
+            <svg
+              class="collapse-chevron"
+              class:open={openPanel === "dt2"}
+              viewBox="0 0 12 8"
+              width="12"
+              height="8"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M1.5 1.5L6 6L10.5 1.5"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              />
+            </svg>
+          </span>
+        </button>
+
+        {#if openPanel === "dt2"}
+          <div class="collapse-body" transition:slide={{ duration: 140 }}>
+            <div class="panel-stack">
+              <button
+                type="button"
+                class="flush-row-btn accent"
+                disabled={!snap?.dt2_connected}
+                onclick={() => greipr.requestSettings(true)}
+              >
+                <span>
+                  {snap?.sync.reading_settings
+                    ? "READING 0x54..."
+                    : "GET 0x54 + SYNC"}
+                </span>
+                <span class="row-sub">READ {devShort}</span>
+              </button>
+
+              {#if diag}
+                {#if diag.wrong_device}
+                  <div class="status-box err">
+                    <div class="status-title">WRONG DEVICE</div>
+                    <ul class="issue-list">
+                      {#each diag.issues as issue}
+                        <li>{issue}</li>
+                      {/each}
+                    </ul>
+                    <div class="status-desc">
+                      Switch <strong>ENGINE → DEVICE</strong> to match your connected hardware.
+                    </div>
+                  </div>
+                {:else if diag.ready && diag.ok}
+                  <div class="status-box ok">
+                    {devShort} MIDI OK — USB I/O, Encoder Dest, Trig Key Dest & Mute
+                    Dest verified.
+                  </div>
+                {:else if diag.issues.length > 0}
+                  <div class="status-box err">
+                    <div class="status-title">
+                      {devShort} MIDI CONFIG ISSUES ({diag.issues.length})
+                    </div>
+                    <ul class="issue-list">
+                      {#each diag.issues as issue}
+                        <li>{issue}</li>
+                      {/each}
+                    </ul>
+                    <div class="status-desc">
+                      Check {devName}: <strong>
+                        SETTINGS → MIDI CONFIG → PORT CONFIG
+                      </strong>
+                    </div>
+                  </div>
+                {:else if !diag.ready}
+                  <div class="empty-bar">
+                    0x54 PROJECT SETTINGS NOT READ YET — TAP GET 0x54 + SYNC
+                  </div>
+                {/if}
+
+                {#if diag.port_config || cfg}
+                  <div class="meta-grid">
+                    <div class="meta-cell">
+                      <span class="meta-val tabular">
+                        {cfg?.auto_channel ? pad2(cfg.auto_channel) : "--"}
+                      </span>
+                      <span class="meta-lbl">AUTO CH</span>
+                    </div>
+                    <div class="meta-cell">
+                      <span class="meta-val tabular">
+                        {cfg?.fx_channel ? pad2(cfg.fx_channel) : "--"}
+                      </span>
+                      <span class="meta-lbl">FX CH</span>
+                    </div>
+                    <div class="meta-cell">
+                      <span class="meta-val">
+                        {(diag.port_config?.output_ch ?? "--").toUpperCase()}
+                      </span>
+                      <span class="meta-lbl">OUT CH</span>
+                    </div>
+                    <div class="meta-cell">
+                      <span class="meta-val">
+                        {(diag.port_config?.output_to ?? "--").toUpperCase()}
+                      </span>
+                      <span class="meta-lbl">USB I/O</span>
+                    </div>
+                  </div>
+
+                  {#if cfg?.track_channels}
+                    <div class="trk-grid">
+                      {#each cfg.track_channels as ch, i}
+                        <div class="trk-cell">
+                          <span class="trk-num">{trackLabels?.[i] ?? `T${pad2(i + 1)}`}</span>
+                          <span class="trk-ch tabular">
+                            {ch > 0 ? pad2(ch) : "--"}
+                          </span>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                {/if}
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </section>
+
+      <!-- 3. MIDI PORTS -->
       <section
         class="collapse-group"
         data-panel="ports"
@@ -285,19 +581,17 @@
               {/if}
 
               {#if devInfo?.name || devInfo?.os}
-                <div class="info-bar ok">
-                  <span>{devInfo.name ?? "DIGITAKT II"}</span>
+                <div class="info-bar" class:ok={!devInfo.mismatch} class:warn={devInfo.mismatch}>
+                  <span>{devInfo.name ?? devName.toUpperCase()}</span>
                   <span class="tabular">
-                    OS {devInfo.os ?? "?"}{devInfo.build
-                      ? ` (${devInfo.build})`
-                      : ""}
+                    {devInfo.mismatch ? "WRONG DEVICE" : `OS ${devInfo.os ?? "?"}${devInfo.build ? ` (${devInfo.build})` : ""}`}
                   </span>
                 </div>
               {/if}
 
               {#if greipr.ports.length === 0}
                 <div class="empty-bar">
-                  NO USB MIDI DEVICES DETECTED — CONNECT DIGITAKT II /
+                  NO USB MIDI DEVICES DETECTED — CONNECT {devName.toUpperCase()} /
                   CONTROLLERS VIA USB
                 </div>
               {:else}
@@ -307,7 +601,7 @@
                       <div class="port-meta">
                         <span class="port-name truncate">{p.name}</span>
                         <span class="port-tags">
-                          {#if p.isDt2}<span class="ptag cyan">DT2</span>{/if}
+                          {#if p.isDt2}<span class="ptag cyan">{devShort}</span>{/if}
                           {#if p.inputId}<span class="ptag">IN</span>{/if}
                           {#if p.outputId}<span class="ptag">OUT</span>{/if}
                           {#if p.slot === null}<span class="ptag dim">
@@ -335,277 +629,8 @@
                 disabled={!snap?.dt2_connected}
                 onclick={() => greipr.requestIdentify()}
               >
-                <span>IDENTIFY DT2</span>
+                <span>IDENTIFY {devShort}</span>
                 <span class="row-sub">SYSEX ID</span>
-              </button>
-            </div>
-          </div>
-        {/if}
-      </section>
-
-      <!-- 2. DIGITAKT II 0x54 DIAGNOSTICS -->
-      <section
-        class="collapse-group"
-        data-panel="dt2"
-        data-tour="stng-dt2"
-        class:open={openPanel === "dt2"}
-      >
-        <button
-          type="button"
-          class="collapse-head"
-          data-tour="stng-dt2-head"
-          aria-expanded={openPanel === "dt2"}
-          onclick={() => togglePanel("dt2")}
-        >
-          <span class="collapse-title">DT2 CONFIG (0x54)</span>
-          <span class="collapse-right">
-            <span
-              class="collapse-summary tabular truncate"
-              class:is-ok={Boolean(diag?.ready && diag?.ok)}
-              class:is-warn={(diag?.issues.length ?? 0) > 0}
-            >
-              {dt2Summary}
-            </span>
-            <svg
-              class="collapse-chevron"
-              class:open={openPanel === "dt2"}
-              viewBox="0 0 12 8"
-              width="12"
-              height="8"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M1.5 1.5L6 6L10.5 1.5"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="square"
-                stroke-linejoin="miter"
-              />
-            </svg>
-          </span>
-        </button>
-
-        {#if openPanel === "dt2"}
-          <div class="collapse-body" transition:slide={{ duration: 140 }}>
-            <div class="panel-stack">
-              <button
-                type="button"
-                class="flush-row-btn accent"
-                disabled={!snap?.dt2_connected}
-                onclick={() => greipr.requestSettings(true)}
-              >
-                <span>
-                  {snap?.sync.reading_settings
-                    ? "READING 0x54..."
-                    : "GET 0x54 + SYNC"}
-                </span>
-                <span class="row-sub">READ DT2</span>
-              </button>
-
-              {#if diag}
-                {#if diag.ready && diag.ok}
-                  <div class="status-box ok">
-                    DT2 MIDI OK — USB I/O, Encoder Dest, Trig Key Dest & Mute
-                    Dest verified.
-                  </div>
-                {:else if diag.issues.length > 0}
-                  <div class="status-box err">
-                    <div class="status-title">
-                      DT2 MIDI CONFIG ISSUES ({diag.issues.length})
-                    </div>
-                    <ul class="issue-list">
-                      {#each diag.issues as issue}
-                        <li>{issue}</li>
-                      {/each}
-                    </ul>
-                    <div class="status-desc">
-                      Check Digitakt II: <strong>
-                        SETTINGS → MIDI CONFIG → PORT CONFIG
-                      </strong>
-                    </div>
-                  </div>
-                {:else if !diag.ready}
-                  <div class="empty-bar">
-                    0x54 PROJECT SETTINGS NOT READ YET — TAP GET 0x54 + SYNC
-                  </div>
-                {/if}
-
-                {#if diag.port_config || cfg}
-                  <div class="meta-grid">
-                    <div class="meta-cell">
-                      <span class="meta-val tabular">
-                        {cfg?.auto_channel ? pad2(cfg.auto_channel) : "--"}
-                      </span>
-                      <span class="meta-lbl">AUTO CH</span>
-                    </div>
-                    <div class="meta-cell">
-                      <span class="meta-val tabular">
-                        {cfg?.fx_channel ? pad2(cfg.fx_channel) : "--"}
-                      </span>
-                      <span class="meta-lbl">FX CH</span>
-                    </div>
-                    <div class="meta-cell">
-                      <span class="meta-val">
-                        {(diag.port_config?.output_ch ?? "--").toUpperCase()}
-                      </span>
-                      <span class="meta-lbl">OUT CH</span>
-                    </div>
-                    <div class="meta-cell">
-                      <span class="meta-val">
-                        {(diag.port_config?.output_to ?? "--").toUpperCase()}
-                      </span>
-                      <span class="meta-lbl">USB I/O</span>
-                    </div>
-                  </div>
-
-                  {#if cfg?.track_channels}
-                    <div class="trk-grid">
-                      {#each cfg.track_channels as ch, i}
-                        <div class="trk-cell">
-                          <span class="trk-num">T{pad2(i + 1)}</span>
-                          <span class="trk-ch tabular">
-                            {ch > 0 ? pad2(ch) : "--"}
-                          </span>
-                        </div>
-                      {/each}
-                    </div>
-                  {/if}
-                {/if}
-              {/if}
-            </div>
-          </div>
-        {/if}
-      </section>
-
-      <!-- 3. GREIPR ENGINE -->
-      <section
-        class="collapse-group"
-        data-panel="engine"
-        class:open={openPanel === "engine"}
-      >
-        <button
-          type="button"
-          class="collapse-head"
-          disabled={!cfg}
-          aria-expanded={openPanel === "engine"}
-          onclick={() => togglePanel("engine")}
-        >
-          <span class="collapse-title">ENGINE</span>
-          <span class="collapse-right">
-            <span class="collapse-summary tabular truncate">
-              {engineSummary}
-            </span>
-            <svg
-              class="collapse-chevron"
-              class:open={openPanel === "engine"}
-              viewBox="0 0 12 8"
-              width="12"
-              height="8"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M1.5 1.5L6 6L10.5 1.5"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="square"
-                stroke-linejoin="miter"
-              />
-            </svg>
-          </span>
-        </button>
-
-        {#if openPanel === "engine" && cfg}
-          <div class="collapse-body" transition:slide={{ duration: 140 }}>
-            <div class="panel-stack">
-              <div class="steppers-grid">
-                <OptionStepper
-                  label="SYNC MODE"
-                  value={cfg.sync_mode}
-                  options={SYNC_MODE_OPTIONS}
-                  onchange={(val) =>
-                    greipr.updateConfig({
-                      sync_mode: val as GreiprConfig["sync_mode"],
-                    })}
-                />
-                <OptionStepper
-                  label="BOOT SYNC"
-                  value={cfg.startup_sync}
-                  options={BOOT_SYNC_OPTIONS}
-                  onchange={(val) =>
-                    greipr.updateConfig({
-                      startup_sync: val as GreiprConfig["startup_sync"],
-                    })}
-                />
-                <OptionStepper
-                  label="TRK POLL"
-                  value={cfg.active_track_poll}
-                  options={TRACK_POLL_OPTIONS}
-                  onchange={(val) =>
-                    greipr.updateConfig({
-                      active_track_poll:
-                        val as GreiprConfig["active_track_poll"],
-                    })}
-                />
-                <OptionStepper
-                  label="REL INIT"
-                  value={cfg.rel_fallback}
-                  options={REL_INIT_OPTIONS}
-                  onchange={(val) =>
-                    greipr.updateConfig({
-                      rel_fallback: val as GreiprConfig["rel_fallback"],
-                    })}
-                />
-                <OptionStepper
-                  label="PASSTHRU"
-                  value={cfg.passthrough}
-                  options={PASSTHROUGH_OPTIONS}
-                  onchange={(val) =>
-                    greipr.updateConfig({
-                      passthrough: val as GreiprConfig["passthrough"],
-                    })}
-                />
-                <OptionStepper
-                  label="DT2 SEND"
-                  value={cfg.dt2_send_mode}
-                  options={DT2_SEND_OPTIONS}
-                  onchange={(val) =>
-                    greipr.updateConfig({
-                      dt2_send_mode: val as GreiprConfig["dt2_send_mode"],
-                    })}
-                />
-                <OptionStepper
-                  label="SYNC ON PC"
-                  value={cfg.sync_on_pc ? "on" : "off"}
-                  options={SYNC_ON_PC_OPTIONS}
-                  onchange={(val) =>
-                    greipr.updateConfig({
-                      sync_on_pc: val === "on",
-                    })}
-                />
-              </div>
-
-              <div class="info-bar" class:ok={greipr.wakeLockActive}>
-                <span>KEEP AWAKE</span>
-                <span>{greipr.wakeLockActive ? "ACTIVE" : "OFF"}</span>
-              </div>
-
-              <button
-                type="button"
-                class="flush-row-btn danger"
-                onclick={() =>
-                  greipr.askConfirm({
-                    title: "RESET ALL APP DATA?",
-                    message:
-                      "This will permanently delete all saved profiles, settings, MIDI port bindings, and the current session, then reload the app.",
-                    confirmLabel: "WIPE ALL",
-                    danger: true,
-                    onConfirm: () => greipr.resetAllAppData(),
-                  })}
-              >
-                <span>RESET ALL DATA</span>
-                <span class="row-sub">WIPE STORAGE</span>
               </button>
             </div>
           </div>
@@ -1256,6 +1281,18 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
+  }
+
+  @media (orientation: landscape), (min-width: 640px) {
+    .engine-steppers-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+
+  @media (min-width: 1200px) {
+    .engine-steppers-grid {
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+    }
   }
 
   .flush-row-btn {

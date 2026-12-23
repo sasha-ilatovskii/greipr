@@ -546,10 +546,14 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     });
     now += 200;
     engine.tick();
+    sentMidi = [];
     engine.requestSnapshot('full');
     engine.tick();
+    expect(sentMidi.at(-1)?.bytes[6]).toBe(0x68);
 
     const patBytes = new Uint8Array(readFileSync(patternPath));
+    // Active buffer response (0x58) matches request (0x68); checksum covers bytes 10..end-5.
+    patBytes[6] = 0x58;
     const t1 = performance.now();
     engine.onMidi(1, patBytes);
     const dtPat = performance.now() - t1;
@@ -621,5 +625,78 @@ describe('GreiprWasmEngine (Lua 5.4 WASM + shared lib/*.lua)', () => {
     snap = engine.getSnapshot();
     expect(snap.mappings[0].name).toBe('');
     expect(snap.feedback_rules[0].name).toBe('');
+  });
+
+  it('switches to Digitakt I (dt1), refreshes catalog, exports device: dt1, and blocks ARM on mismatch', () => {
+    engine.applyConfig({ device: 'dt1' });
+    expect(engine.getSnapshot().config.device).toBe('dt1');
+    expect(engine.exportConfig().device).toBe('dt1');
+    const cat = engine.getCatalog();
+    expect(cat.device?.id).toBe('dt1');
+    expect(cat.device?.short_name).toBe('DT1');
+    expect(cat.device?.audio_tracks).toBe(8);
+    expect(cat.device?.track_labels?.[8]).toBe('M1');
+    expect(cat.dt2_sections.some((s) => s.id === 'MIDI CC')).toBe(true);
+    expect(cat.dt2_sections.some((s) => s.id === 'Chorus')).toBe(false);
+    expect(cat.dt2_sections.some((s) => s.id === 'LFO 3')).toBe(false);
+    // DT1 CC 7, 10, 18 are live audio params so must not appear in p01_source_ccs
+    expect(cat.p01_source_ccs).not.toContain(7);
+    expect(cat.p01_source_ccs).not.toContain(10);
+    expect(cat.p01_source_ccs).not.toContain(18);
+
+    const exported = engine.exportProfile();
+    expect(exported.device).toBe('dt1');
+    const yaml = engine.serializeYamlProfile(exported);
+    expect(yaml).toContain('device: dt1');
+    const parsed = engine.parseYamlProfile(yaml);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.data?.device).toBe('dt1');
+
+    // Simulate wrong hardware reply (DT2 product_id=42 while config.device='dt1')
+    engine.requestIdentify();
+    const lastSent = sentMidi.at(-1)!;
+    expect(lastSent.bytes[0]).toBe(0xf0);
+    // Encode API_DEVICE response with msg_id from request and product_id=42 ("Digitakt II")
+    const reqEnc = lastSent.bytes.slice(6, -1);
+    const h = reqEnc[0];
+    const reqBody = [
+      (reqEnc[1] & 0x7f) | ((h << 1) & 0x80),
+      (reqEnc[2] & 0x7f) | ((h << 2) & 0x80),
+    ];
+    const respBody = [
+      0x00, 0x00, reqBody[0], reqBody[1], 0x81,
+      42, 0,
+      ...'Digitakt II'.split('').map((c) => c.charCodeAt(0)), 0,
+    ];
+    const respEnc: number[] = [];
+    for (let i = 0; i < respBody.length; i += 7) {
+      let head = 0;
+      const grp: number[] = [];
+      for (let b = 0; b < 7 && i + b < respBody.length; b++) {
+        head |= (respBody[i + b] & 0x80) >> (b + 1);
+        grp.push(respBody[i + b] & 0x7f);
+      }
+      respEnc.push(head, ...grp);
+    }
+    engine.onMidi(1, new Uint8Array([0xf0, 0x00, 0x20, 0x3c, 0x10, 0x00, ...respEnc, 0xf7]));
+    const snapAfter = engine.getSnapshot();
+    expect(snapAfter.dt2_device_info.mismatch).toBe(true);
+    expect(snapAfter.diagnostics.wrong_device).toBe(true);
+    expect(snapAfter.config.armed).toBe(false);
+    engine.setArmed(true);
+    expect(engine.getSnapshot().config.armed).toBe(false);
+
+    // Verify DT1 SYNC uses active buffer opcode 0x68 (family 0x0A), never slot-0 0x60
+    sentMidi = [];
+    engine.requestSnapshot('full');
+    engine.tick();
+    expect(sentMidi.at(-1)?.bytes[4]).toBe(0x0a);
+    expect(sentMidi.at(-1)?.bytes[6]).toBe(0x68);
+
+    // Switch back to DT2 and verify snapshot config reflects it
+    engine.applyConfig({ device: 'dt2' });
+    expect(engine.getSnapshot().config.device).toBe('dt2');
+    expect(engine.exportConfig().device).toBe('dt2');
+    expect(engine.getCatalog().device?.id).toBe('dt2');
   });
 });

@@ -341,7 +341,7 @@
     if (isSlotFilled(slotInfo)) {
       greipr.askConfirm({
         title: `SNAPSHOT S${slotInfo.slot}`,
-        message: `Overwrite S${slotInfo.slot} with current Digitakt II parameter values, or clear this slot?`,
+        message: `Overwrite S${slotInfo.slot} with current ${greipr.catalog?.device?.name ?? "Digitakt II"} parameter values, or clear this slot?`,
         confirmLabel: "OVERWRITE",
         onConfirm: () => {
           greipr.captureSnapshot(slotInfo.slot);

@@ -1,23 +1,33 @@
-import type { ProfileData } from '@/types/greipr';
+import type { DeviceId, ProfileData } from '@/types/greipr';
 
 export const DEMO_PROFILE_NAME = 'DEMO SHOWCASE';
 
+export function demoProfileName(device: DeviceId = 'dt2'): string {
+  return device === 'dt1' ? 'DEMO SHOWCASE DT1' : DEMO_PROFILE_NAME;
+}
+
 /**
  * Self-contained showcase profile designed for exploring Greipr Web with or
- * without a Digitakt II connected:
+ * without a Digitakt I / II connected:
  * - Pickup (PCK) with exponential curve
  * - Multi-destination macro with Scale (SCL) & inverted range (MIN > MAX)
  * - 2-component VALUE + GATE (TMO) with Glide (GLD) & DELTA (dMIN/dMAX)
  * - Relative 2CM encoder with Note Shift-Gate on Current track Tune (x12)
- * - Machine-dependent Filter Reso / Data F (unlocks GUIDED tab in OrthoNumpad)
+ * - Machine-dependent Filter Reso / Data F (DT2 GUIDED tab) or Filter Reso (DT1)
  * - Watch-Only parameter for Snapshots without MIDI input
  * - System Meta Action (SYS · MRPH)
- * - Two FDBK rules (DT2 Track Mute + SYS Syncing)
+ * - Two FDBK rules (Track Mute + SYS Syncing)
  * - Two pre-populated Snapshots (S1 & S2) ready for LIVE 2xTap Recall & Drag Morph
  */
-export function buildDemoProfile(): ProfileData {
+export function buildDemoProfile(device: DeviceId = 'dt2'): ProfileData {
+  const isDt1 = device === 'dt1';
+  const fltResParam = isDt1 ? 'filter.resonance' : 'filter.dataF';
+  const fltResKey = `2:${fltResParam}`;
+  const tuneMax = isDt1 ? 88 : 124;
+
   return {
     schema: 2,
+    device,
     mappings: [
       {
         id: 1,
@@ -160,7 +170,7 @@ export function buildDemoProfile(): ProfileData {
             parameter_id: 'source.tune',
             mode: 'absolute',
             min: 4,
-            max: 124,
+            max: tuneMax,
             range_rel: false,
             curve: 'linear',
             invert: false,
@@ -175,7 +185,7 @@ export function buildDemoProfile(): ProfileData {
       },
       {
         id: 5,
-        name: 'T2 FLT GUIDED',
+        name: isDt1 ? 'T2 FLT RESO' : 'T2 FLT GUIDED',
         enabled: true,
         snap_include: true,
         source: {
@@ -191,7 +201,7 @@ export function buildDemoProfile(): ProfileData {
         targets: [
           {
             track: 2,
-            parameter_id: 'filter.dataF',
+            parameter_id: fltResParam,
             mode: 'pickup',
             min: 0,
             max: 96,
@@ -322,14 +332,14 @@ export function buildDemoProfile(): ProfileData {
           '1:filter.frequency': 34,
           '1:amp.delaySend': 18,
           'FX:delay.feedback': 32,
-          '2:filter.dataF': 22,
+          [fltResKey]: 22,
           'FX:reverb.mix': 28,
         },
         targets: {
           '1:filter.frequency': { track: 1, parameter_id: 'filter.frequency' },
           '1:amp.delaySend': { track: 1, parameter_id: 'amp.delaySend' },
           'FX:delay.feedback': { track: 'fx', parameter_id: 'delay.feedback' },
-          '2:filter.dataF': { track: 2, parameter_id: 'filter.dataF' },
+          [fltResKey]: { track: 2, parameter_id: fltResParam },
           'FX:reverb.mix': { track: 'fx', parameter_id: 'reverb.mix' },
         },
         excluded: {},
@@ -341,14 +351,14 @@ export function buildDemoProfile(): ProfileData {
           '1:filter.frequency': 114,
           '1:amp.delaySend': 96,
           'FX:delay.feedback': 92,
-          '2:filter.dataF': 78,
+          [fltResKey]: 78,
           'FX:reverb.mix': 88,
         },
         targets: {
           '1:filter.frequency': { track: 1, parameter_id: 'filter.frequency' },
           '1:amp.delaySend': { track: 1, parameter_id: 'amp.delaySend' },
           'FX:delay.feedback': { track: 'fx', parameter_id: 'delay.feedback' },
-          '2:filter.dataF': { track: 2, parameter_id: 'filter.dataF' },
+          [fltResKey]: { track: 2, parameter_id: fltResParam },
           'FX:reverb.mix': { track: 'fx', parameter_id: 'reverb.mix' },
         },
         excluded: {},

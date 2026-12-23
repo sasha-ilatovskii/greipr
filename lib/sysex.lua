@@ -1,12 +1,31 @@
--- Read-only Elektron Digitakt II SysEx protocol & dump decoder.
+-- Read-only Elektron Digitakt I & II SysEx protocol & dump decoder.
 -- Only builds API queries (0x01, 0x02) and read-only dump requests (0x60..0x6e).
 -- Contains NO SysEx dump-write (0x5n) code path.
+
+local function load_local(rel_path, mod_name)
+  local info = debug.getinfo(1, "S")
+  local src = info and info.source or ""
+  if string.sub(src, 1, 1) == "@" then
+    local dir = string.match(src, "^@(.+)/[^/]+%.lua$")
+    if dir then
+      local chunk, err = loadfile(dir .. "/" .. rel_path .. ".lua")
+      if chunk then return chunk() end
+      error("greipr: failed loading " .. rel_path .. ": " .. tostring(err))
+    end
+  end
+  return require(mod_name)
+end
+
+local devices = load_local("devices", "lib.devices")
+local DEFAULT_DEV = devices.get("dt2")
 
 local M = {}
 
 M.ELECTRON_MFR = { 0x00, 0x20, 0x3C }
 M.FAMILY_DIGITAKT_II = 0x14
+M.FAMILY_DIGITAKT_I = 0x0A
 M.PRODUCT_ID_DIGITAKT_II = 42
+M.PRODUCT_ID_DIGITAKT_I = 12
 
 M.API_TAG = 0x10
 M.API_DEVICE = 0x01
@@ -164,14 +183,39 @@ function M.build_api_request(message_id, api_id)
   return msg
 end
 
-function M.build_dump_request(dump_type, slot)
+local function resolve_dev(dev_or_params)
+  if type(dev_or_params) == "table" then
+    if dev_or_params.sysex and dev_or_params.id then
+      return dev_or_params
+    end
+    if dev_or_params._device then
+      return dev_or_params._device
+    end
+  elseif type(dev_or_params) == "string" then
+    local d = devices.get(dev_or_params)
+    if d then return d end
+  end
+  return DEFAULT_DEV
+end
+
+local function resolve_spec(dev_or_params)
+  return resolve_dev(dev_or_params).sysex
+end
+
+function M.build_dump_request(dump_type, slot, family)
   assert(type(dump_type) == "number" and dump_type >= 0x60 and dump_type <= 0x6E,
     "refusing non-read dump opcode")
   slot = math.max(0, math.min(127, math.floor(slot or 0)))
+  local fam = family
+  if type(fam) == "table" then
+    fam = resolve_spec(fam).family
+  elseif fam == nil then
+    fam = M.FAMILY_DIGITAKT_II
+  end
   local msg = {
     0xF0,
     M.ELECTRON_MFR[1], M.ELECTRON_MFR[2], M.ELECTRON_MFR[3],
-    M.FAMILY_DIGITAKT_II,
+    fam,
     0x00,
     dump_type,
     0x01,
@@ -395,8 +439,8 @@ local function clamp_param_val(param, val)
   return val
 end
 
-local function read_param_at(reader, base0, param, track)
-  local sx = param and param.sysex
+local function read_param_at(reader, base0, param, track, sx_override)
+  local sx = sx_override or (param and param.sysex)
   if not sx or not reader then return nil end
   local pos0 = base0 + sx.offset
   if sx.encoding == "u16be" then
@@ -433,22 +477,28 @@ local function param_byte_width(sx)
   return (sx.encoding == "u16be" or sx.encoding == "u16be_field" or sx.encoding == "u16be_track_bit") and 2 or 1
 end
 
-local function validate_kit_header(reader, kit_base0)
+local function validate_kit_header(reader, kit_base0, spec)
+  spec = spec or DEFAULT_DEV.sysex
   if reader.len < kit_base0 + 8 then
     return nil, "truncated kit"
   end
-  if reader.u32be(kit_base0) ~= M.KIT_MAGIC then
-    return nil, "missing kit magic 0xBEEFBACE"
+  if spec.kit_has_magic ~= false then
+    local expected_magic = spec.kit_magic or M.KIT_MAGIC
+    if reader.u32be(kit_base0) ~= expected_magic then
+      return nil, "missing kit magic 0xBEEFBACE"
+    end
   end
-  local kit_ver = reader.u32be(kit_base0 + 4)
-  local spec = KIT_SPECS[kit_ver]
-  if not spec then
+  local ver_off = spec.kit_version_offset or 4
+  local kit_ver = reader.u32be(kit_base0 + ver_off)
+  local kit_specs = spec.kit_specs or KIT_SPECS
+  local kit_spec = kit_specs[kit_ver]
+  if not kit_spec then
     return nil, "unsupported kit v" .. tostring(kit_ver)
   end
-  if reader.len < kit_base0 + spec.size then
+  if reader.len < kit_base0 + kit_spec.size then
     return nil, "truncated kit v" .. tostring(kit_ver)
   end
-  return spec
+  return kit_spec
 end
 
 local function measure_sound_size(reader, sound_base0, max_size)
@@ -476,39 +526,54 @@ local function sound_struct_valid(reader, sound_base0, sound_size)
 end
 
 -- Reads a single parameter value (0..127) from an unpacked 8-bit Pattern+Kit payload
--- or lazy dump frame. Assumes Kit v4 when given a bare payload array.
-function M.read_param_from_payload(frame_or_payload, track, param)
-  local sx = param and param.sysex
+-- or lazy dump frame. Assumes Kit v4 for DT2 when given a bare payload array.
+function M.read_param_from_payload(frame_or_payload, track, param, dev_or_params)
+  local dev = resolve_dev(dev_or_params)
+  local spec = dev.sysex
+  local audio_tracks = dev.audio_tracks or 16
+  local is_midi_track = track and track > audio_tracks
+  local sx = is_midi_track and (param and (param.midi_sysex or param.sysex)) or (param and param.sysex)
   if not sx or not frame_or_payload then return nil end
   local reader = make_reader(frame_or_payload)
   if not reader then return nil end
 
   local base0
   if sx.scope == "sound" then
-    local spec = validate_kit_header(reader, M.PATTERN_SIZE)
-    local sound_size = spec and spec.sound_size or 1109
-    local sounds_off = spec and spec.sounds_offset or 60
-    base0 = M.PATTERN_SIZE + sounds_off + (track - 1) * sound_size
+    local kit_spec = validate_kit_header(reader, spec.pattern_size, spec)
+    local sound_size = kit_spec and kit_spec.sound_size or 1109
+    local sounds_off = kit_spec and kit_spec.sounds_offset or 60
+    base0 = spec.pattern_size + sounds_off + (track - 1) * sound_size
+  elseif sx.scope == "midi_kit" then
+    local midi_off = spec.kit_midi_tracks_offset
+    local midi_stride = spec.kit_midi_track_stride
+    if not midi_off or not midi_stride or not is_midi_track then return nil end
+    base0 = spec.pattern_size + midi_off + (track - audio_tracks - 1) * midi_stride
   elseif sx.scope == "pattern" then
-    base0 = (sx.encoding == "u16be_track_bit") and 0 or (PATTERN_TRACK_START + (track - 1) * PATTERN_TRACK_SIZE)
+    base0 = (sx.encoding == "u16be_track_bit") and 0 or (spec.pattern_track_start + (track - 1) * spec.pattern_track_size)
   elseif sx.scope == "kit" then
-    base0 = sx.trackStride and (M.PATTERN_SIZE + (track - 1) * sx.trackStride) or M.PATTERN_SIZE
+    base0 = sx.trackStride and (spec.pattern_size + (track - 1) * sx.trackStride) or spec.pattern_size
   elseif sx.scope == "settings" then
     base0 = 0
   else
     return nil
   end
-  return read_param_at(reader, base0, param, track)
+  return read_param_at(reader, base0, param, track, sx)
 end
 
-local function extract_kit_and_sound(reader, kit_base0, kit_spec, parameters, needed_keys, values)
+local function extract_kit_and_sound(reader, kit_base0, kit_spec, dev, parameters, needed_keys, values)
+  local spec = dev.sysex
+  local audio_tracks = dev.audio_tracks or 16
+  local total_tracks = dev.total_tracks or 16
+  local midi_off = kit_spec.midi_tracks_offset or spec.kit_midi_tracks_offset
+  local midi_stride = kit_spec.midi_track_stride or spec.kit_midi_track_stride
   local sound_valid = {}
+
   for _, param in ipairs(parameters) do
     local sx = param.sysex
     if sx then
       if sx.scope == "sound" then
         if sx.offset + param_byte_width(sx) <= kit_spec.sound_size - 4 then
-          for track = 1, 16 do
+          for track = 1, audio_tracks do
             local key = track .. ":" .. param.id
             if not needed_keys or needed_keys[key] then
               local sbase = kit_base0 + kit_spec.sounds_offset + (track - 1) * kit_spec.sound_size
@@ -516,7 +581,7 @@ local function extract_kit_and_sound(reader, kit_base0, kit_spec, parameters, ne
                 sound_valid[track] = sound_struct_valid(reader, sbase, kit_spec.sound_size)
               end
               if sound_valid[track] then
-                local v = read_param_at(reader, sbase, param)
+                local v = read_param_at(reader, sbase, param, track, sx)
                 if v ~= nil then values[key] = v end
               end
             end
@@ -524,12 +589,12 @@ local function extract_kit_and_sound(reader, kit_base0, kit_spec, parameters, ne
         end
       elseif sx.scope == "kit" then
         if sx.trackStride then
-          for track = 1, 16 do
+          for track = 1, audio_tracks do
             local key = track .. ":" .. param.id
             if not needed_keys or needed_keys[key] then
               local koff = (track - 1) * sx.trackStride + sx.offset
               if koff + param_byte_width(sx) <= kit_spec.size then
-                local v = read_param_at(reader, kit_base0 + (track - 1) * sx.trackStride, param)
+                local v = read_param_at(reader, kit_base0 + (track - 1) * sx.trackStride, param, track, sx)
                 if v ~= nil then values[key] = v end
               end
             end
@@ -537,7 +602,22 @@ local function extract_kit_and_sound(reader, kit_base0, kit_spec, parameters, ne
         else
           local key = "FX:" .. param.id
           if (not needed_keys or needed_keys[key]) and sx.offset + param_byte_width(sx) <= kit_spec.size then
-            local v = read_param_at(reader, kit_base0, param)
+            local v = read_param_at(reader, kit_base0, param, nil, sx)
+            if v ~= nil then values[key] = v end
+          end
+        end
+      end
+    end
+
+    local msx = param.midi_sysex
+    if msx and msx.scope == "midi_kit" and midi_off and midi_stride then
+      local w = param_byte_width(msx)
+      for track = audio_tracks + 1, total_tracks do
+        local key = track .. ":" .. param.id
+        if not needed_keys or needed_keys[key] then
+          local moff = midi_off + (track - audio_tracks - 1) * midi_stride + msx.offset
+          if moff + w <= kit_spec.size then
+            local v = read_param_at(reader, kit_base0 + midi_off + (track - audio_tracks - 1) * midi_stride, param, track, msx)
             if v ~= nil then values[key] = v end
           end
         end
@@ -546,10 +626,10 @@ local function extract_kit_and_sound(reader, kit_base0, kit_spec, parameters, ne
   end
 end
 
--- Extracts mapped (or all) track values directly from a dump frame (0x50, 0x52, 0x54, 0x5B)
+-- Extracts mapped (or all) track values directly from a dump frame (0x50, 0x51, 0x52, 0x54, 0x58, 0x5A, 0x5B)
 -- with magic/version validation and O(1) sparse decoding when frame.raw is present.
 -- Returns values_table, nil OR nil, error_message.
-function M.extract_values_from_frame(frame, parameters, needed_keys)
+function M.extract_values_from_frame(frame, parameters, needed_keys, dev_or_params)
   if not frame or frame.kind ~= "dump" then
     return nil, "not a dump frame"
   end
@@ -558,31 +638,36 @@ function M.extract_values_from_frame(frame, parameters, needed_keys)
     return nil, "empty dump"
   end
 
+  local dev = resolve_dev(dev_or_params or (frame.family and devices.by_family(frame.family)))
+  local spec = dev.sysex
+  local audio_tracks = dev.audio_tracks or 16
+  local total_tracks = dev.total_tracks or 16
   local values = {}
   local dump_type = frame.type
 
   if dump_type == M.PATTERN_KIT_RESPONSE or dump_type == M.ACTIVE_PATTERN_KIT_RESPONSE then
-    if reader.len < M.PATTERN_SIZE + 8 then
+    if reader.len < spec.pattern_size + 8 then
       return nil, "truncated pattern+kit"
     end
     local pat_ver = reader.u32be(0)
-    if pat_ver ~= 3 and pat_ver ~= 4 then
+    if not (spec.pattern_versions and spec.pattern_versions[pat_ver]) then
       return nil, "unsupported pattern v" .. tostring(pat_ver)
     end
-    local kit_spec, err = validate_kit_header(reader, M.PATTERN_SIZE)
+    local kit_spec, err = validate_kit_header(reader, spec.pattern_size, spec)
     if not kit_spec then
       return nil, err
     end
 
-    extract_kit_and_sound(reader, M.PATTERN_SIZE, kit_spec, parameters, needed_keys, values)
+    extract_kit_and_sound(reader, spec.pattern_size, kit_spec, dev, parameters, needed_keys, values)
     for _, param in ipairs(parameters) do
       local sx = param.sysex
       if sx and sx.scope == "pattern" then
-        for track = 1, 16 do
+        local t_hi = (sx.encoding == "u16be_track_bit") and total_tracks or audio_tracks
+        for track = 1, t_hi do
           local key = track .. ":" .. param.id
           if not needed_keys or needed_keys[key] then
-            local pbase = (sx.encoding == "u16be_track_bit") and 0 or (PATTERN_TRACK_START + (track - 1) * PATTERN_TRACK_SIZE)
-            local v = read_param_at(reader, pbase, param, track)
+            local pbase = (sx.encoding == "u16be_track_bit") and 0 or (spec.pattern_track_start + (track - 1) * spec.pattern_track_size)
+            local v = read_param_at(reader, pbase, param, track, sx)
             if v ~= nil then values[key] = v end
           end
         end
@@ -590,27 +675,27 @@ function M.extract_values_from_frame(frame, parameters, needed_keys)
     end
     return values
   elseif dump_type == M.KIT_RESPONSE or dump_type == M.ACTIVE_KIT_RESPONSE then
-    local kit_spec, err = validate_kit_header(reader, 0)
+    local kit_spec, err = validate_kit_header(reader, 0, spec)
     if not kit_spec then
       return nil, err
     end
-    extract_kit_and_sound(reader, 0, kit_spec, parameters, needed_keys, values)
+    extract_kit_and_sound(reader, 0, kit_spec, dev, parameters, needed_keys, values)
     return values
   elseif dump_type == M.PROJECT_SETTINGS_RESPONSE then
-    if reader.len < 45 then
+    if reader.len < (spec.settings_min_len or 45) then
       return nil, "truncated settings"
     end
     local ver = reader.u32be(0)
-    if ver ~= M.PROJECT_SETTINGS_VERSION then
+    if not (spec.settings_versions and spec.settings_versions[ver]) then
       return nil, "unsupported settings v" .. tostring(ver)
     end
     for _, param in ipairs(parameters) do
       local sx = param.sysex
       if sx and sx.scope == "settings" and sx.offset + param_byte_width(sx) <= reader.len then
-        for track = 1, 16 do
+        for track = 1, total_tracks do
           local key = track .. ":" .. param.id
           if not needed_keys or needed_keys[key] then
-            local v = read_param_at(reader, 0, param, track)
+            local v = read_param_at(reader, 0, param, track, sx)
             if v ~= nil then values[key] = v end
           end
         end
@@ -619,17 +704,25 @@ function M.extract_values_from_frame(frame, parameters, needed_keys)
     return values
   elseif dump_type == M.KIT_TRACK_SOUND_RESPONSE then
     local track = (frame.slot or 0) + 1
-    if track < 1 or track > 16 then
+    local max_slot = spec.sound_max_slot or audio_tracks
+    if track < 1 or track > max_slot then
       return nil, "invalid track index"
     end
+    local wrapper = spec.sound_wrapper or 0
     local sound_base0 = nil
-    if reader.len >= M.SOUND_WRAPPER + 32 and reader.u32be(M.SOUND_WRAPPER) == M.SOUND_MAGIC_HEAD then
-      sound_base0 = M.SOUND_WRAPPER
+    if wrapper > 0 and reader.len >= wrapper + 32 and reader.u32be(wrapper) == M.SOUND_MAGIC_HEAD then
+      sound_base0 = wrapper
     elseif reader.len >= 32 and reader.u32be(0) == M.SOUND_MAGIC_HEAD then
       sound_base0 = 0
     end
     if not sound_base0 then
       return nil, "missing sound magic 0xBEEFBACE"
+    end
+    if spec.sound_versions then
+      local sver = reader.u32be(sound_base0 + 4)
+      if not spec.sound_versions[sver] then
+        return nil, "unsupported sound v" .. tostring(sver)
+      end
     end
     local sound_size = measure_sound_size(reader, sound_base0)
     if not sound_size then
@@ -641,7 +734,7 @@ function M.extract_values_from_frame(frame, parameters, needed_keys)
         local key = track .. ":" .. param.id
         if not needed_keys or needed_keys[key] then
           if sx.offset + param_byte_width(sx) <= sound_size - 4 then
-            local v = read_param_at(reader, sound_base0, param)
+            local v = read_param_at(reader, sound_base0, param, track, sx)
             if v ~= nil then values[key] = v end
           end
         end
@@ -653,19 +746,22 @@ function M.extract_values_from_frame(frame, parameters, needed_keys)
   return nil, "unsupported dump type"
 end
 
-function M.extract_all_track_values(payload, parameters)
+function M.extract_all_track_values(payload, parameters, dev_or_params)
+  local dev = resolve_dev(dev_or_params)
   local values, err = M.extract_values_from_frame({
     kind = "dump",
+    family = dev.sysex_family,
     type = M.PATTERN_KIT_RESPONSE,
     payload = payload,
-  }, parameters, nil)
+  }, parameters, nil, dev)
   if values then return values end
   -- Fallback for synthetic test payloads without full kit magic
   local out = {}
+  local total_tracks = dev.total_tracks or 16
   for _, param in ipairs(parameters) do
-    if param.sysex then
-      for track = 1, 16 do
-        local v = M.read_param_from_payload(payload, track, param)
+    if param.sysex or param.midi_sysex then
+      for track = 1, total_tracks do
+        local v = M.read_param_from_payload(payload, track, param, dev)
         if v ~= nil then
           out[track .. ":" .. param.id] = v
         end
@@ -699,36 +795,35 @@ end
 local DEST_NAMES = { [0] = "int", [1] = "int+ext", [2] = "ext" }
 local IO_NAMES = { [0] = "disabled", [1] = "midi", [2] = "usb", [3] = "midi+usb" }
 
--- Reads Digitakt II MIDI CONFIG (CHANNELS, PORT CONFIG, SYNC) from a 0x54 Project Settings frame.
--- Verified against DT2 hardware dumps:
---   off 27 = Auto Ch, off 28..43 = Track 1..16 Ch, off 44 = FX Control Ch,
---   off 49..57 = Input From, Output To, Param Output, Clock/Transport/ProgCh Rx/Tx,
---   off 62/64/65/66 = Trig Key Dest, Encoder Dest, Mute Dest, Output Ch.
-function M.extract_midi_channels_from_settings(frame)
+-- Reads Digitakt I/II MIDI CONFIG (CHANNELS, PORT CONFIG, SYNC) from a 0x54 Project Settings frame.
+function M.extract_midi_channels_from_settings(frame, dev_or_params)
   if not frame or frame.kind ~= "dump" or frame.type ~= M.PROJECT_SETTINGS_RESPONSE then
     return nil, "not a 0x54 settings dump"
   end
   if not frame.checksum_ok or not frame.count_ok then
     return nil, "corrupt 0x54 dump"
   end
+  local dev = resolve_dev(dev_or_params or (frame.family and devices.by_family(frame.family)))
+  local spec = dev.sysex
+  local off = spec.midi_config_offsets
   local reader = make_reader(frame)
-  if not reader or reader.len < 45 then
+  if not reader or reader.len < (spec.settings_min_len or 45) then
     return nil, "truncated 0x54 settings"
   end
   local ver = reader.u32be(0)
-  if ver ~= M.PROJECT_SETTINGS_VERSION then
+  if not (spec.settings_versions and spec.settings_versions[ver]) then
     return nil, "unsupported settings v" .. tostring(ver)
   end
 
-  local auto_ch = decode_midi_channel(reader.u8(M.SETTINGS_AUTO_CH_OFF))
-  local fx_ch = decode_midi_channel(reader.u8(M.SETTINGS_FX_CH_OFF))
+  local auto_ch = decode_midi_channel(reader.u8(off.auto_ch))
+  local fx_ch = decode_midi_channel(reader.u8(off.fx_ch))
   if auto_ch == nil or fx_ch == nil then
     return nil, "invalid auto/fx channel byte"
   end
 
   local track_channels = {}
-  for t = 1, 16 do
-    local ch = decode_midi_channel(reader.u8(M.SETTINGS_TRACK_CH_START + (t - 1)))
+  for t = 1, (dev.total_tracks or 16) do
+    local ch = decode_midi_channel(reader.u8(off.track_ch_start + (t - 1)))
     if ch == nil then
       return nil, "invalid track channel byte"
     end
@@ -742,19 +837,19 @@ function M.extract_midi_channels_from_settings(frame)
     fx_channel = fx_ch,
   }
 
-  if reader.len >= 47 then
-    out.prog_ch_in_ch = decode_prog_channel(reader.u8(M.SETTINGS_PROG_CH_IN_CH_OFF))
-    out.prog_ch_out_ch = decode_prog_channel(reader.u8(M.SETTINGS_PROG_CH_OUT_CH_OFF))
+  if reader.len >= (spec.settings_prog_ch_len or 47) then
+    out.prog_ch_in_ch = decode_prog_channel(reader.u8(off.prog_ch_in_ch))
+    out.prog_ch_out_ch = decode_prog_channel(reader.u8(off.prog_ch_out_ch))
   end
 
-  if reader.len >= 67 then
-    local enc_raw = reader.u8(M.SETTINGS_ENCODER_DEST_OFF)
-    local trig_raw = reader.u8(M.SETTINGS_TRIG_KEY_DEST_OFF)
-    local mute_raw = reader.u8(M.SETTINGS_MUTE_DEST_OFF)
-    local out_ch_raw = reader.u8(M.SETTINGS_OUTPUT_CH_OFF)
-    local param_out_raw = reader.u8(M.SETTINGS_PARAM_OUTPUT_OFF)
-    local in_from_raw = reader.u8(M.SETTINGS_INPUT_FROM_OFF)
-    local out_to_raw = reader.u8(M.SETTINGS_OUTPUT_TO_OFF)
+  if reader.len >= (spec.settings_port_config_len or 67) then
+    local enc_raw = reader.u8(off.encoder_dest)
+    local trig_raw = reader.u8(off.trig_key_dest)
+    local mute_raw = reader.u8(off.mute_dest)
+    local out_ch_raw = reader.u8(off.output_ch)
+    local param_out_raw = reader.u8(off.param_output)
+    local in_from_raw = reader.u8(off.input_from)
+    local out_to_raw = reader.u8(off.output_to)
 
     out.port_config = {
       encoder_dest = DEST_NAMES[enc_raw] or enc_raw,
@@ -769,12 +864,12 @@ function M.extract_midi_channels_from_settings(frame)
       output_to = IO_NAMES[out_to_raw] or out_to_raw,
     }
     out.sync = {
-      clock_rx = reader.u8(M.SETTINGS_CLOCK_RX_OFF) == 1,
-      clock_tx = reader.u8(M.SETTINGS_CLOCK_TX_OFF) == 1,
-      transport_rx = reader.u8(M.SETTINGS_TRANSPORT_RX_OFF) == 1,
-      transport_tx = reader.u8(M.SETTINGS_TRANSPORT_TX_OFF) == 1,
-      prog_ch_rx = reader.u8(M.SETTINGS_PROG_CH_RX_OFF) == 1,
-      prog_ch_tx = reader.u8(M.SETTINGS_PROG_CH_TX_OFF) == 1,
+      clock_rx = reader.u8(off.clock_rx) == 1,
+      clock_tx = reader.u8(off.clock_tx) == 1,
+      transport_rx = reader.u8(off.transport_rx) == 1,
+      transport_tx = reader.u8(off.transport_tx) == 1,
+      prog_ch_rx = reader.u8(off.prog_ch_rx) == 1,
+      prog_ch_tx = reader.u8(off.prog_ch_tx) == 1,
     }
   end
 
@@ -784,45 +879,51 @@ end
 M.extract_midi_config_from_settings = M.extract_midi_channels_from_settings
 
 -- Reads the active pattern slot index (0..127 -> A01..H16) from a 0x54 Project Settings frame.
--- Verified against DT2 hardware dumps across A01 -> A02 -> A05 (settings+11: 0x00 -> 0x01 -> 0x04).
-function M.extract_active_pattern_from_settings(frame)
+function M.extract_active_pattern_from_settings(frame, dev_or_params)
   if not frame or frame.kind ~= "dump" or frame.type ~= M.PROJECT_SETTINGS_RESPONSE then
     return nil
   end
   if not frame.checksum_ok or not frame.count_ok then
     return nil
   end
+  local dev = resolve_dev(dev_or_params or (frame.family and devices.by_family(frame.family)))
+  local spec = dev.sysex
+  local pat_off = spec.settings_active_pattern_offset or M.SETTINGS_ACTIVE_PATTERN_OFF
   local reader = make_reader(frame)
-  if not reader or reader.len <= M.SETTINGS_ACTIVE_PATTERN_OFF then
+  if not reader or reader.len <= pat_off then
     return nil
   end
-  if reader.u32be(0) ~= M.PROJECT_SETTINGS_VERSION then
+  local ver = reader.u32be(0)
+  if not (spec.settings_versions and spec.settings_versions[ver]) then
     return nil
   end
-  local slot = reader.u8(M.SETTINGS_ACTIVE_PATTERN_OFF)
+  local slot = reader.u8(pat_off)
   if slot and slot >= 0 and slot <= 127 then
     return slot
   end
   return nil
 end
 
--- Verified against DT2 OS 1.17 hardware dumps across Tracks 1..16 (settings+7 & settings+88: 0x00..0x0F).
-function M.extract_active_track_from_settings(frame)
+function M.extract_active_track_from_settings(frame, dev_or_params)
   if not frame or frame.kind ~= "dump" or frame.type ~= M.PROJECT_SETTINGS_RESPONSE then
     return nil
   end
   if not frame.checksum_ok or not frame.count_ok then
     return nil
   end
+  local dev = resolve_dev(dev_or_params or (frame.family and devices.by_family(frame.family)))
+  local spec = dev.sysex
+  local trk_off = spec.settings_active_track_offset or M.SETTINGS_ACTIVE_TRACK_OFF
   local reader = make_reader(frame)
-  if not reader or reader.len <= M.SETTINGS_ACTIVE_TRACK_OFF then
+  if not reader or reader.len <= trk_off then
     return nil
   end
-  if reader.u32be(0) ~= M.PROJECT_SETTINGS_VERSION then
+  local ver = reader.u32be(0)
+  if not (spec.settings_versions and spec.settings_versions[ver]) then
     return nil
   end
-  local idx = reader.u8(M.SETTINGS_ACTIVE_TRACK_OFF)
-  if idx and idx >= 0 and idx <= 15 then
+  local idx = reader.u8(trk_off)
+  if idx and idx >= 0 and idx <= ((dev.total_tracks or 16) - 1) then
     return idx + 1
   end
   return nil
@@ -830,7 +931,12 @@ end
 
 -- Precomputes a sparse 0-based byte offset watch map (plus filtered parameter list)
 -- so StreamParser captures only required bytes on the fly without buffering 128 KB.
-function M.build_watch_map(dump_type, parameters, needed_keys, track_hint)
+function M.build_watch_map(dump_type, parameters, needed_keys, track_hint, dev_or_params)
+  local dev = resolve_dev(dev_or_params)
+  local spec = dev.sysex
+  local audio_tracks = dev.audio_tracks or 16
+  local total_tracks = dev.total_tracks or 16
+  local kit_specs = spec.kit_specs or KIT_SPECS
   local watch = {}
   local params_out = {}
 
@@ -845,58 +951,70 @@ function M.build_watch_map(dump_type, parameters, needed_keys, track_hint)
 
   if is_pat_kit_type then
     mark_range(0, 4) -- pat_ver
-    mark_range(M.PATTERN_SIZE, 8) -- KIT_MAGIC + kit_ver
+    mark_range(spec.pattern_size, 8) -- KIT_MAGIC + kit_ver (or kit_ver for DT1)
   elseif is_kit_type then
-    mark_range(0, 8) -- KIT_MAGIC + kit_ver
+    mark_range(0, 8) -- KIT_MAGIC + kit_ver (or kit_ver for DT1)
   elseif dump_type == M.PROJECT_SETTINGS_RESPONSE then
-    mark_range(0, 4) -- PROJECT_SETTINGS_VERSION
-    mark_range(M.SETTINGS_ACTIVE_TRACK_OFF, 1) -- active track index (0..15)
-    mark_range(M.SETTINGS_ACTIVE_PATTERN_OFF, 1) -- active pattern slot (0..127)
-    mark_range(M.SETTINGS_AUTO_CH_OFF, 40) -- Track/Auto/FX channels (27..44) + Port Config & Sync (49..66)
+    mark_range(0, 4) -- settings version
+    mark_range(spec.settings_active_track_offset or M.SETTINGS_ACTIVE_TRACK_OFF, 1)
+    mark_range(spec.settings_active_pattern_offset or M.SETTINGS_ACTIVE_PATTERN_OFF, 1)
+    local mc = spec.midi_config_offsets
+    if mc then
+      mark_range(mc.auto_ch, (mc.output_ch - mc.auto_ch) + 1)
+    else
+      mark_range(M.SETTINGS_AUTO_CH_OFF, 40)
+    end
   elseif dump_type == M.KIT_TRACK_SOUND_RESPONSE then
-    mark_range(0, 4)
-    mark_range(M.SOUND_WRAPPER, 4)
+    mark_range(0, 8) -- head magic + sound version (DT1 wrapper=0)
+    if (spec.sound_wrapper or 0) > 0 then
+      mark_range(spec.sound_wrapper, 8)
+    end
   else
     return { watch = watch, params = params_out }
   end
 
-  local kit_base = is_pat_kit_type and M.PATTERN_SIZE or 0
+  local kit_base = is_pat_kit_type and spec.pattern_size or 0
   local sound_guards_added = {}
 
-  local function mark_sound_guard(track, spec_ver, spec)
+  local function mark_sound_guard(track, spec_ver, kspec)
     local gk = spec_ver * 32 + track
     if sound_guards_added[gk] then return end
     sound_guards_added[gk] = true
-    local sbase = kit_base + spec.sounds_offset + (track - 1) * spec.sound_size
+    local sbase = kit_base + kspec.sounds_offset + (track - 1) * kspec.sound_size
     mark_range(sbase, 4)
-    mark_range(sbase + spec.sound_size - 4, 4)
+    mark_range(sbase + kspec.sound_size - 4, 4)
   end
 
   for _, param in ipairs(parameters or {}) do
     local sx = param.sysex
+    local msx = param.midi_sysex
+    local used = false
+
     if sx then
       local w = param_byte_width(sx)
-      local used = false
 
       if sx.scope == "sound" and (is_pat_kit_type or is_kit_type or dump_type == M.KIT_TRACK_SOUND_RESPONSE) then
         if dump_type == M.KIT_TRACK_SOUND_RESPONSE then
+          local max_slot = spec.sound_max_slot or audio_tracks
           local t_lo = track_hint or 1
-          local t_hi = track_hint or 16
-          for track = t_lo, t_hi do
+          local t_hi = track_hint or max_slot
+          for track = t_lo, math.min(t_hi, max_slot) do
             if not needed_keys or needed_keys[track .. ":" .. param.id] then
               used = true
               mark_range(sx.offset, w)
-              mark_range(M.SOUND_WRAPPER + sx.offset, w)
+              if (spec.sound_wrapper or 0) > 0 then
+                mark_range(spec.sound_wrapper + sx.offset, w)
+              end
             end
           end
         else
-          for track = 1, 16 do
+          for track = 1, audio_tracks do
             if not needed_keys or needed_keys[track .. ":" .. param.id] then
               used = true
-              for spec_ver, spec in pairs(KIT_SPECS) do
-                if sx.offset + w <= spec.sound_size - 4 then
-                  mark_sound_guard(track, spec_ver, spec)
-                  local sbase = kit_base + spec.sounds_offset + (track - 1) * spec.sound_size
+              for spec_ver, kspec in pairs(kit_specs) do
+                if sx.offset + w <= kspec.sound_size - 4 then
+                  mark_sound_guard(track, spec_ver, kspec)
+                  local sbase = kit_base + kspec.sounds_offset + (track - 1) * kspec.sound_size
                   mark_range(sbase + sx.offset, w)
                 end
               end
@@ -905,7 +1023,7 @@ function M.build_watch_map(dump_type, parameters, needed_keys, track_hint)
         end
       elseif sx.scope == "kit" and (is_pat_kit_type or is_kit_type) then
         if sx.trackStride then
-          for track = 1, 16 do
+          for track = 1, audio_tracks do
             if not needed_keys or needed_keys[track .. ":" .. param.id] then
               used = true
               mark_range(kit_base + (track - 1) * sx.trackStride + sx.offset, w)
@@ -916,15 +1034,16 @@ function M.build_watch_map(dump_type, parameters, needed_keys, track_hint)
           mark_range(kit_base + sx.offset, w)
         end
       elseif sx.scope == "pattern" and is_pat_kit_type then
-        for track = 1, 16 do
+        local t_hi = (sx.encoding == "u16be_track_bit") and total_tracks or audio_tracks
+        for track = 1, t_hi do
           if not needed_keys or needed_keys[track .. ":" .. param.id] then
             used = true
-            local pbase = (sx.encoding == "u16be_track_bit") and 0 or (PATTERN_TRACK_START + (track - 1) * PATTERN_TRACK_SIZE)
+            local pbase = (sx.encoding == "u16be_track_bit") and 0 or (spec.pattern_track_start + (track - 1) * spec.pattern_track_size)
             mark_range(pbase + sx.offset, w)
           end
         end
       elseif sx.scope == "settings" and dump_type == M.PROJECT_SETTINGS_RESPONSE then
-        for track = 1, 16 do
+        for track = 1, total_tracks do
           if not needed_keys or needed_keys[track .. ":" .. param.id] then
             used = true
             mark_range(sx.offset, w)
@@ -932,10 +1051,24 @@ function M.build_watch_map(dump_type, parameters, needed_keys, track_hint)
           end
         end
       end
+    end
 
-      if used then
-        params_out[#params_out + 1] = param
+    if msx and msx.scope == "midi_kit" and (is_pat_kit_type or is_kit_type) then
+      local midi_off = spec.kit_midi_tracks_offset
+      local midi_stride = spec.kit_midi_track_stride
+      if midi_off and midi_stride then
+        local mw = param_byte_width(msx)
+        for track = audio_tracks + 1, total_tracks do
+          if not needed_keys or needed_keys[track .. ":" .. param.id] then
+            used = true
+            mark_range(kit_base + midi_off + (track - audio_tracks - 1) * midi_stride + msx.offset, mw)
+          end
+        end
       end
+    end
+
+    if used then
+      params_out[#params_out + 1] = param
     end
   end
 
@@ -1249,16 +1382,17 @@ function StreamParser:push_streaming(bytes)
             if st.hdr_len == 10 then
               local h = st.hdr
               if h[2] == M.ELECTRON_MFR[1] and h[3] == M.ELECTRON_MFR[2] and h[4] == M.ELECTRON_MFR[3]
-                and h[5] == M.FAMILY_DIGITAKT_II and h[6] == 0x00 then
+                and devices.is_known_family(h[5]) and h[6] == 0x00 then
                 st.family = h[5]
                 st.dump_type = h[7]
                 st.slot = h[10]
                 local spec = nil
+                local frame_dev = devices.by_family(st.family)
                 if get_spec then
                   spec = get_spec(st.family, st.dump_type, st.slot)
                 elseif opts.watch_parameters then
                   local th = (st.dump_type == M.KIT_TRACK_SOUND_RESPONSE) and ((st.slot or 0) + 1) or nil
-                  spec = M.build_watch_map(st.dump_type, opts.watch_parameters, opts.needed_keys, th)
+                  spec = M.build_watch_map(st.dump_type, opts.watch_parameters, opts.needed_keys, th, frame_dev)
                 end
                 if spec == false then
                   st.mode = "skip"

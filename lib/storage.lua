@@ -26,7 +26,7 @@ local PROFILE_YAML_OPTS = {
   force_map_keys = { snapshots = true, values = true, snapshot_targets = true, excluded = true, snap_exclude = true },
   empty_seq_keys = { mappings = true, feedback_rules = true, targets = true, dests = true },
   key_order = {
-    _root = { "schema", "updated_at", "mappings", "feedback_rules", "snapshots", "snap_exclude" },
+    _root = { "schema", "device", "updated_at", "mappings", "feedback_rules", "snapshots", "snap_exclude" },
     mappings_item = { "id", "name", "enabled", "snap_include", "source", "targets" },
     source = {
       "port", "type", "enc_fmt", "channel", "number", "mode", "note_thru",
@@ -327,7 +327,7 @@ function M.new(base_dir)
     return imported, failed
   end
 
-  function store.list_profile_entries(sort_mode)
+  function store.list_profile_entries(sort_mode, device_filter)
     store.ensure_dirs()
     local entries = {}
     local seen = {}
@@ -338,10 +338,14 @@ function M.new(base_dir)
         seen[name] = true
         local path = resolve_existing_profile_path(name)
         local tbl = load_yaml_table(path)
-        entries[#entries + 1] = {
-          name = name,
-          updated_at = (tbl and tonumber(tbl.updated_at)) or 0,
-        }
+        local dev = (tbl and type(tbl.device) == "string" and tbl.device ~= "") and tbl.device or "dt2"
+        if not device_filter or dev == device_filter then
+          entries[#entries + 1] = {
+            name = name,
+            device = dev,
+            updated_at = (tbl and tonumber(tbl.updated_at)) or 0,
+          }
+        end
       end
     end
 
@@ -362,8 +366,8 @@ function M.new(base_dir)
     return entries
   end
 
-  function store.list_profiles(sort_mode)
-    local entries = store.list_profile_entries(sort_mode)
+  function store.list_profiles(sort_mode, device_filter)
+    local entries = store.list_profile_entries(sort_mode, device_filter)
     local names = {}
     for i, e in ipairs(entries) do
       names[i] = e.name

@@ -28,6 +28,7 @@ function M.get_or_create()
     return _G.__greipr_runtime
   end
 
+  local devices = load_sibling("devices")
   local dt2_params = load_sibling("dt2_params")
   local midi_core = load_sibling("midi_core")
   local sysex = load_sibling("sysex")
@@ -40,6 +41,7 @@ function M.get_or_create()
   local ui_app = load_sibling("ui/app")
 
   local rt = {
+    devices = devices,
     dt2_params = dt2_params,
     midi_core = midi_core,
     sysex = sysex,
@@ -150,22 +152,30 @@ function M.get_or_create()
     local cfg = rt.storage.load_config()
     if cfg then
       rt.router:apply_config(cfg)
+      rt.dt2_params = rt.router.dt2
     end
 
     local session = rt.storage.load_session()
     if session and type(session) == "table" then
       rt.router.config.active_profile = session.active_profile
       if session.profile_data then
-        rt.router:load_profile_data(session.profile_data)
+        local pdev = session.profile_data.device or "dt2"
+        if pdev == (rt.router.config.device or "dt2") then
+          rt.router:load_profile_data(session.profile_data)
+        else
+          rt.router.config.active_profile = nil
+          rt.router:load_profile_data({ schema = 2, device = rt.router.config.device or "dt2", mappings = {}, feedback_rules = {}, snapshots = {} })
+        end
       end
       rt.router.dirty = (session.dirty == true)
       rt.saved_ui_state = session.ui
     else
-      local existing = rt.storage.list_profiles()
+      local dev_id = rt.router.config.device or "dt2"
+      local existing = rt.storage.list_profiles(nil, dev_id)
       if #existing == 0 then
         -- First start: auto-initialize the very first profile named with date-time
         local first_name = rt.storage.generate_profile_name()
-        local init_data = { schema = 2, mappings = {}, feedback_rules = {}, snapshots = {} }
+        local init_data = { schema = 2, device = dev_id, mappings = {}, feedback_rules = {}, snapshots = {} }
         rt.storage.save_profile(first_name, init_data)
         rt.router.config.active_profile = first_name
         rt.router:load_profile_data(init_data)

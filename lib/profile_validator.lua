@@ -1,6 +1,22 @@
 -- Declarative profile validator for greipr.
 -- Used both at runtime (on profile import / load) and by the CLI profile-validation tool.
 
+local function load_local(rel_path, mod_name)
+  local info = debug.getinfo(1, "S")
+  local src = info and info.source or ""
+  if string.sub(src, 1, 1) == "@" then
+    local dir = string.match(src, "^@(.+)/[^/]+%.lua$")
+    if dir then
+      local chunk, err = loadfile(dir .. "/" .. rel_path .. ".lua")
+      if chunk then return chunk() end
+      error("greipr: failed loading " .. rel_path .. ": " .. tostring(err))
+    end
+  end
+  return require(mod_name)
+end
+
+local devices = load_local("devices", "lib.devices")
+
 local M = {}
 
 local VALID_SRC_TYPES = {
@@ -85,6 +101,25 @@ function M.validate(data, deps)
   if data.schema ~= nil and data.schema ~= 1 and data.schema ~= 2 then
     err("Unsupported schema: " .. tostring(data.schema))
   end
+  local dev_id = data.device or "dt2"
+  local dev = nil
+  if data.device ~= nil and not devices.exists(data.device) then
+    err("Unsupported device '" .. tostring(data.device) .. "' (expected 'dt2' or 'dt1')")
+    dev = devices.get("dt2")
+  else
+    dev = devices.get(dev_id)
+  end
+  if deps and deps.expected_device and dev and dev.id ~= deps.expected_device then
+    local exp_dev = devices.get(deps.expected_device)
+    err(string.format("Profile is for %s, current device is %s",
+      dev.short_name or dev.id,
+      (exp_dev and exp_dev.short_name) or tostring(deps.expected_device)))
+  end
+  -- Prefer the profile's own device schema unless caller explicitly injected a matching/custom dt2_params.
+  if dev and (data.device ~= nil or not dt2) then
+    dt2 = dev.params
+  end
+  local p01_ccs = (deps and deps.p01_source_ccs) or (dev and dev.p01_source_ccs)
   if data.mappings ~= nil and type(data.mappings) ~= "table" then
     err("mappings must be a table")
   end
@@ -178,7 +213,7 @@ function M.validate(data, deps)
         if src.gate_note_thru ~= nil and type(src.gate_note_thru) ~= "boolean" then
           err(pfx .. "source.gate_note_thru must be a boolean")
         end
-        local p01_error = mc and mc.p01_source_error(src)
+        local p01_error = mc and mc.p01_source_error(src, p01_ccs)
         if p01_error then err(pfx .. p01_error) end
       end
 
@@ -227,6 +262,9 @@ function M.validate(data, deps)
                     end
                   elseif t.track ~= "auto" and t.track ~= "current" and not is_int_in(t.track, 1, 16) then
                     err(tpfx .. "track must be 1..16, 'auto', or 'current'")
+                  elseif dt2.is_param_allowed_on_track and not dt2.is_param_allowed_on_track(pid, t.track) then
+                    local tk_lbl = dt2.format_track_code and dt2.format_track_code(t.track) or tostring(t.track)
+                    err(tpfx .. "parameter '" .. pid .. "' is not valid on track " .. tk_lbl)
                   end
                   if t.mode ~= nil and not valid_modes[t.mode] then
                     err(tpfx .. "invalid target.mode '" .. tostring(t.mode) .. "'")
@@ -288,6 +326,11 @@ function M.validate(data, deps)
           err(pfx .. "unknown feedback parameter_id '" .. tostring(src.parameter_id) .. "'")
         else
           src_spec = dt2.BY_ID[src.parameter_id]
+          if dt2.is_param_allowed_on_track and src.track ~= nil
+            and not dt2.is_param_allowed_on_track(src.parameter_id, src.track) then
+            local tk_lbl = dt2.format_track_code and dt2.format_track_code(src.track) or tostring(src.track)
+            err(pfx .. "feedback parameter '" .. src.parameter_id .. "' is not valid on track " .. tk_lbl)
+          end
         end
       end
 

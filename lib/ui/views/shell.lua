@@ -1377,10 +1377,12 @@ local function render_settings_diag(nodes, stng)
 
   -- Track and channel numbers in two columns, in track order.
   local chs = stng.track_channels or {}
+  local labels = stng.track_labels
   for track = 1, 16 do
     local left = track % 2 == 1
     local row = math.floor((track - 1) / 2)
-    txt(nodes, left and 0 or W - 1, 55 + row * 7, string.format("T%02d:%02d", track, tonumber(chs[track]) or track),
+    local tlbl = (labels and labels[track]) or string.format("T%02d", track)
+    txt(nodes, left and 0 or W - 1, 55 + row * 7, string.format("%s:%02d", tlbl, tonumber(chs[track]) or track),
       stng.active_track == track and 15 or 6, left and "left" or "right")
   end
 end
@@ -1400,7 +1402,7 @@ local function render_settings(nodes, stng, snap)
 
   if config then
     for i, col in ipairs(stng.cols or {}) do
-      local y = 35 + (i - 1) * 14
+      local y = 29 + (i - 1) * 12
       local sel = i == stng.col
       txt(nodes, 0, y, trunc(col.key, 9), sel and 15 or 5, "left")
       txt(nodes, W - 1, y, trunc(col.val, 4), sel and 15 or 7, "right")

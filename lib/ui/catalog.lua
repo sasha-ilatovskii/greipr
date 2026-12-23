@@ -27,6 +27,22 @@ M.TRK_LABELS[17] = "Auto Ch"
 M.TRK_LABELS[18] = "Current"
 M.TRK_LABELS[19] = "System"
 
+function M.trk_opts_for(device)
+  return M.TRK_OPTS
+end
+
+function M.trk_labels_for(device)
+  if device and device.track_long_labels then
+    local out = {}
+    for t = 1, 16 do out[t] = device.track_long_labels[t] or string.format("Track %02d", t) end
+    out[17] = "Auto Ch"
+    out[18] = "Current"
+    out[19] = "System"
+    return out
+  end
+  return M.TRK_LABELS
+end
+
 M.CTRL_SRC_TYPES = { "cc", "cc:2cm", "cc:bof", "cc:smg", "note", "nrpn", "pitchbend", "channel-pressure", "poly-pressure" }
 M.P01_SRC_TYPES = { "cc", "cc:2cm", "cc:bof", "cc:smg", "note" }
 M.ENC_FMT_BY_KEY = {
@@ -413,26 +429,48 @@ function M.edit_dt2_target_cell(model, param_idx, d, tbl, on_rename, opts)
       model:show_list_overlay("TRACK", { "FX Channel" }, 1)
       return false
     end
+    local dev = model.router and model.router.device or nil
+    local trk_opts = M.trk_opts_for(dev)
+    local trk_labels = M.trk_labels_for(dev)
     local is_empty = (tbl.track == nil)
-    local nxt, idx = M.step_clamped(M.TRK_OPTS, tbl.track or 1, is_empty and 0 or d)
+    local nxt, idx = M.step_clamped(trk_opts, tbl.track or 1, is_empty and 0 or d)
     if nxt == "sys" then
       enter_sys()
     elseif is_sys then
       leave_sys_to_dt2(nxt)
     else
       tbl.track = nxt
+      if model.dt2 and model.dt2.is_param_allowed_on_track and tbl.parameter_id
+        and not model.dt2.is_param_allowed_on_track(tbl.parameter_id, nxt) then
+        local tk = model.dt2.get_track_kind and model.dt2.get_track_kind(nxt) or "audio"
+        tbl.parameter_id = (tk == "midi" and model.dt2.BY_ID["midi.val1"]) and "midi.val1" or "filter.frequency"
+        sync_domain()
+      end
     end
     on_rename()
-    model:show_list_overlay("TRACK", M.TRK_LABELS, idx)
+    model:show_list_overlay("TRACK", trk_labels, idx)
     return true
   elseif param_idx == 2 then
     local base_secs = (model.dt2 and model.dt2.SECTIONS) or {}
     if #base_secs == 0 then return false end
+    local tk = (model.dt2 and model.dt2.get_track_kind) and model.dt2.get_track_kind(tbl.track) or "both"
     local secs = {}
     local sec_labels = {}
-    for i, s in ipairs(base_secs) do
-      secs[i] = s
-      sec_labels[i] = s.id
+    for _, s in ipairs(base_secs) do
+      local allow = true
+      if not is_sys and tbl.track ~= nil and tbl.track ~= "auto" and tbl.track ~= "current" then
+        if s.is_fx then
+          allow = (tbl.track == "fx")
+        elseif tk == "midi" then
+          allow = (s.track_kind == "midi" or s.track_kind == "both")
+        elseif tk == "audio" then
+          allow = (s.track_kind ~= "midi")
+        end
+      end
+      if allow then
+        secs[#secs + 1] = s
+        sec_labels[#sec_labels + 1] = s.id
+      end
     end
     if meta then
       secs[#secs + 1] = { id = "System", is_sys = true }
@@ -446,8 +484,16 @@ function M.edit_dt2_target_cell(model, param_idx, d, tbl, on_rename, opts)
       sync_domain()
       on_rename()
     else
-      local list = model.dt2.BY_SECTION[next_sec.id]
-      if list and list[1] then
+      local raw_list = model.dt2.BY_SECTION[next_sec.id] or {}
+      local list = {}
+      for _, p in ipairs(raw_list) do
+        if is_sys or next_sec.is_fx or not model.dt2.is_param_allowed_on_track
+          or tbl.track == nil or tbl.track == "auto" or tbl.track == "current" or tbl.track == "fx"
+          or model.dt2.is_param_allowed_on_track(p.id, tbl.track) then
+          list[#list + 1] = p
+        end
+      end
+      if list[1] then
         tbl.parameter_id = list[1].id
         tbl.meta_arg = nil
         tbl.meta_arg2 = nil

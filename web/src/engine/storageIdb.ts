@@ -1,4 +1,4 @@
-import type { GreiprConfig, ProfileData, StoredProfileMeta } from '@/types/greipr';
+import type { DeviceId, GreiprConfig, ProfileData, StoredProfileMeta } from '@/types/greipr';
 
 const DB_NAME = 'greipr-pwa-db';
 const DB_VERSION = 1;
@@ -242,6 +242,7 @@ export class GreiprStorage {
 
   async listProfiles(
     sortMode: 'date_desc' | 'date_asc' | 'name_asc' | 'name_desc' = 'date_desc',
+    deviceFilter?: DeviceId,
   ): Promise<StoredProfileMeta[]> {
     let records: StoredProfileRecord[];
     const db = await this.tryOpenDb();
@@ -256,13 +257,15 @@ export class GreiprStorage {
       });
     }
 
-    const list: StoredProfileMeta[] = records.map((r) => ({
+    const mapped: StoredProfileMeta[] = records.map((r) => ({
       name: r.name,
+      device: r.data?.device ?? 'dt2',
       updated_at: r.updated_at || r.data?.updated_at || 0,
       mapping_count: r.data?.mappings?.length ?? 0,
       feedback_count: r.data?.feedback_rules?.length ?? 0,
       snapshot_count: Object.keys(r.data?.snapshots ?? {}).length,
     }));
+    const list = deviceFilter ? mapped.filter((m) => (m.device ?? 'dt2') === deviceFilter) : mapped;
 
     list.sort((a, b) => {
       if (sortMode === 'date_desc') {

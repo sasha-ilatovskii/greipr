@@ -2,6 +2,17 @@
 
 All notable changes to Greipr are documented in this file.
 
+## [v0.8.0] - 2026-12-23
+
+### Features
+
+- **digitakt:** Add Elektron Digitakt I (OS 1.52A+) support with device switcher, MIDI tracks, and mismatch protection
+
+### UI & Improvements
+
+- **manual:** Update in-app manual and README for Digitakt I & II
+- Document norns and Web entry points
+
 ## [v0.7.1] - 2026-12-19
 
 ### Fixes

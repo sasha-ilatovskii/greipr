@@ -62,7 +62,8 @@ function M.new(deps)
     watch_ids = deps.watch_ids or DEFAULT_WATCH_IDS,
 
     connected = false,
-    identity = { verified = false, name = nil, os_version = nil, product_id = nil },
+    device = deps.device or (deps.dt2_params and deps.dt2_params._device) or nil,
+    identity = { verified = false, mismatch = false, name = nil, os_version = nil, product_id = nil },
     midi_config = nil,
     detected_mode = nil, -- "trk" | "auto"
     mode_override = "detect", -- "detect" | "trk" | "auto"
@@ -171,7 +172,8 @@ function M:_needed_keys_for_tracks(tracks)
 end
 
 function M:_build_stream_spec(family, dump_type, slot, step)
-  if family ~= self.sx.FAMILY_DIGITAKT_II then
+  local expected_family = (self.device and self.device.sysex_family) or self.sx.FAMILY_DIGITAKT_II
+  if family ~= expected_family then
     return false
   end
   if not self.dt2 then
@@ -179,13 +181,14 @@ function M:_build_stream_spec(family, dump_type, slot, step)
   end
   local track_hint = (dump_type == self.sx.KIT_TRACK_SOUND_RESPONSE) and ((slot or 0) + 1) or nil
   local needed = step and step.needed_keys or nil
-  return self.sx.build_watch_map(dump_type, self.dt2.PARAMETERS, needed, track_hint)
+  return self.sx.build_watch_map(dump_type, self.dt2.PARAMETERS, needed, track_hint, self.device or self.dt2)
 end
 
 function M:_apply_dump_frame(frame, step)
+  local dev = self.device or self.dt2
   if self.dt2 then
     local params = frame.params or self.dt2.PARAMETERS
-    local values, err = self.sx.extract_values_from_frame(frame, params, step and step.needed_keys or nil)
+    local values, err = self.sx.extract_values_from_frame(frame, params, step and step.needed_keys or nil, dev)
     if not values then
       return false, err or "extract_failed"
     end
@@ -195,7 +198,7 @@ function M:_apply_dump_frame(frame, step)
   end
 
   if frame.type == self.sx.PROJECT_SETTINGS_RESPONSE then
-    local mcfg = self.sx.extract_midi_config_from_settings(frame)
+    local mcfg = self.sx.extract_midi_config_from_settings(frame, dev)
     if mcfg then
       self.midi_config = mcfg
       local new_mode = (mcfg.port_config and mcfg.port_config.output_ch == "auto") and "auto" or "trk"
@@ -208,11 +211,11 @@ function M:_apply_dump_frame(frame, step)
         end
       end
     end
-    local ap = self.sx.extract_active_pattern_from_settings(frame)
+    local ap = self.sx.extract_active_pattern_from_settings(frame, dev)
     if ap ~= nil then
       self.active_pattern = ap
     end
-    local at = self.sx.extract_active_track_from_settings(frame)
+    local at = self.sx.extract_active_track_from_settings(frame, dev)
     if at ~= nil then
       local prev = self.active_track
       self.active_track = at
@@ -394,9 +397,11 @@ function M:boot_probe()
       if step.kind == "api" then
         if step.api_id == self.sx.API_DEVICE then
           local pid, name = self.sx.parse_device_args(frame.args)
+          local expected_pid = (self.device and self.device.product_id) or self.sx.PRODUCT_ID_DIGITAKT_II
           self.identity.product_id = pid
           self.identity.name = name
-          self.identity.verified = (pid == self.sx.PRODUCT_ID_DIGITAKT_II)
+          self.identity.mismatch = (pid ~= nil and pid ~= expected_pid)
+          self.identity.verified = (pid == expected_pid)
         elseif step.api_id == self.sx.API_VERSION then
           local _, ver = self.sx.parse_version_args(frame.args)
           self.identity.os_version = ver

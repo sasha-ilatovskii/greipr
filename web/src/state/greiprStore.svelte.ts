@@ -5,10 +5,11 @@ import { WakeLockManager } from '@/engine/wakeLock';
 import { GreiprStorage } from '@/engine/storageIdb';
 import { triggerToastHaptic } from '@/utils/haptics';
 import { isManualSectionId, type ManualSectionId } from '@/content/manualContent';
-import { buildDemoProfile, DEMO_PROFILE_NAME } from '@/content/demoProfile';
+import { buildDemoProfile, demoProfileName } from '@/content/demoProfile';
 import TickerWorker from '@/engine/ticker.worker?worker';
 
 import type {
+  DeviceId,
   Dt2ParamDef,
   FeedbackRule,
   GreiprCatalog,
@@ -141,6 +142,18 @@ class GreiprAppStore {
     tab: 'LIVE',
   };
 
+  get deviceId(): DeviceId {
+    return (this.snapshot?.config.device ?? this.catalog?.device?.id ?? 'dt2') as DeviceId;
+  }
+
+  get deviceName(): string {
+    return this.catalog?.device?.name ?? 'Digitakt II';
+  }
+
+  get deviceShortName(): string {
+    return this.catalog?.device?.short_name ?? 'DT2';
+  }
+
   async init(): Promise<void> {
     if (this.engine) return;
 
@@ -205,8 +218,6 @@ class GreiprAppStore {
         },
       });
 
-      this.catalog = this.engine.getCatalog();
-
       // Load saved config, session & onboarding flag from IndexedDB
       const [cfg, session, onboardingDone] = await Promise.all([
         this.storage.loadConfig(),
@@ -221,26 +232,38 @@ class GreiprAppStore {
       if (cfg) {
         this.engine.applyConfig(cfg);
       }
+      this.catalog = this.engine.getCatalog();
+      const activeDevId: DeviceId = (cfg?.device ?? this.catalog?.device?.id ?? 'dt2') as DeviceId;
 
       // First boot: initialize an empty date-time profile (matches norns lib/runtime.lua)
-      let existing = await this.storage.listProfiles(this.profileSort);
+      let existing = await this.storage.listProfiles(this.profileSort, activeDevId);
       if (existing.length === 0 && !session?.profile_data) {
         const firstName = await this.storage.generateProfileName();
         const emptyData: ProfileData = {
           schema: 2,
+          device: activeDevId,
           mappings: [],
           feedback_rules: [],
           snapshots: {},
         };
         const safe = await this.storage.saveProfile(firstName, emptyData);
         this.engine.loadProfile(emptyData, safe, false);
-        existing = await this.storage.listProfiles(this.profileSort);
+        existing = await this.storage.listProfiles(this.profileSort, activeDevId);
         await this.persistSession();
       }
       this.profiles = existing;
 
       if (session?.profile_data) {
-        this.engine.loadProfile(session.profile_data, session.active_profile, session.dirty);
+        const sessDev = session.profile_data.device ?? 'dt2';
+        if (sessDev === activeDevId) {
+          this.engine.loadProfile(session.profile_data, session.active_profile, session.dirty);
+        } else {
+          this.engine.loadProfile(
+            { schema: 2, device: activeDevId, mappings: [], feedback_rules: [], snapshots: {} },
+            null,
+            false,
+          );
+        }
         if (session.ui?.tab && ['LIVE', 'CTRL', 'FBCK', 'PRFL'].includes(session.ui.tab)) {
           this.activeTab = session.ui.tab as NavTab;
         }
@@ -686,10 +709,11 @@ class GreiprAppStore {
     onLoaded?: () => void;
   }): Promise<void> {
     if (!this.engine) return;
+    const demoName = demoProfileName(this.deviceId);
     const execute = async () => {
       if (!this.engine) return;
-      const demoData = buildDemoProfile();
-      const safe = await this.storage.saveProfile(DEMO_PROFILE_NAME, demoData);
+      const demoData = buildDemoProfile(this.deviceId);
+      const safe = await this.storage.saveProfile(demoName, demoData);
       this.engine.loadProfile(demoData, safe, false);
       this.selectedMappingIdx = demoData.mappings.length > 0 ? 0 : null;
       this.selectedFeedbackIdx = demoData.feedback_rules.length > 0 ? 0 : null;
@@ -703,7 +727,7 @@ class GreiprAppStore {
     if (!opts?.silentConfirm && this.snapshot?.dirty) {
       this.askConfirm({
         title: 'UNSAVED CHANGES',
-        message: `Active profile "${this.snapshot.config.active_profile ?? 'Untitled'}" has unsaved changes. Load ${DEMO_PROFILE_NAME} anyway?`,
+        message: `Active profile "${this.snapshot.config.active_profile ?? 'Untitled'}" has unsaved changes. Load ${demoName} anyway?`,
         confirmLabel: 'LOAD DEMO',
         danger: true,
         onConfirm: execute,
@@ -762,6 +786,12 @@ class GreiprAppStore {
   // ---------------------------------------------------------------------------
 
   setArmed(val: boolean): void {
+    if (val && this.snapshot?.dt2_device_info?.mismatch) {
+      this.engine?.setArmed(true);
+      this.refreshSnapshotNow();
+      this.showToast('Wrong hardware connected — switch device in Settings', 'err', 3200);
+      return;
+    }
     this.engine?.setArmed(val);
     this.refreshSnapshotNow();
     void this.syncWakeLock();
@@ -770,24 +800,78 @@ class GreiprAppStore {
   }
 
   updateConfig(partial: Partial<GreiprConfig>): void {
+    if (partial.device !== undefined) {
+      this.switchDevice(partial.device);
+      return;
+    }
     this.engine?.applyConfig(partial);
     this.refreshSnapshotNow();
     this.scheduleSave();
   }
 
+  switchDevice(nextDevice: DeviceId): void {
+    if (!this.engine || nextDevice === this.deviceId) return;
+    const applySwitch = async () => {
+      if (!this.engine) return;
+      this.engine.applyConfig({ device: nextDevice });
+      this.catalog = this.engine.getCatalog();
+      const empty: ProfileData = {
+        schema: 2,
+        device: nextDevice,
+        mappings: [],
+        feedback_rules: [],
+        snapshots: {},
+      };
+      this.engine.loadProfile(empty, null, false);
+      this.selectedMappingIdx = null;
+      this.selectedFeedbackIdx = null;
+      this.profiles = await this.storage.listProfiles(this.profileSort, nextDevice);
+      this.refreshSnapshotNow();
+      await this.persistSession();
+      this.showToast(`Device: ${this.deviceName}`, 'ok');
+    };
+    const guard = this.draftLeaveGuard?.();
+    if (guard) {
+      this.askConfirm({
+        title: guard.title,
+        message: guard.message,
+        confirmLabel: 'SWITCH',
+        danger: true,
+        onConfirm: () => {
+          guard.onDiscard();
+          void applySwitch();
+        },
+      });
+      return;
+    }
+    if (this.snapshot?.dirty) {
+      this.askConfirm({
+        title: 'SWITCH DEVICE?',
+        message: `Current profile has unsaved changes. Switch to ${nextDevice.toUpperCase()} and clear the active session?`,
+        confirmLabel: 'SWITCH',
+        danger: true,
+        onConfirm: () => {
+          void applySwitch();
+        },
+      });
+      return;
+    }
+    void applySwitch();
+  }
+
   requestIdentify(): void {
     this.engine?.requestIdentify();
-    this.showToast('Identifying Digitakt II...', 'info');
+    this.showToast(`Identifying ${this.deviceName}...`, 'info');
   }
 
   requestSettings(runSync = false): void {
     this.engine?.requestSettings(runSync);
-    this.showToast('Reading DT2 0x54 Settings...', 'info');
+    this.showToast(`Reading ${this.deviceShortName} 0x54 Settings...`, 'info');
   }
 
   requestSync(mode?: 'smart' | 'active' | 'full'): void {
     if (!this.snapshot?.dt2_connected) {
-      this.showToast('Digitakt II not connected', 'warn');
+      this.showToast(`${this.deviceName} not connected`, 'warn');
       return;
     }
     this.engine?.requestSnapshot(mode);
@@ -1131,7 +1215,7 @@ class GreiprAppStore {
   // ---------------------------------------------------------------------------
 
   async refreshProfilesList(): Promise<void> {
-    this.profiles = await this.storage.listProfiles(this.profileSort);
+    this.profiles = await this.storage.listProfiles(this.profileSort, this.deviceId);
   }
 
   async setProfileSort(sort: ProfileSortMode): Promise<void> {
@@ -1144,7 +1228,7 @@ class GreiprAppStore {
     const name = customName?.trim()
       ? this.storage.sanitizeName(customName.trim())
       : await this.storage.generateProfileName();
-    const empty: ProfileData = { schema: 2, mappings: [], feedback_rules: [], snapshots: {} };
+    const empty: ProfileData = { schema: 2, device: this.deviceId, mappings: [], feedback_rules: [], snapshots: {} };
     const safe = await this.storage.saveProfile(name, empty);
     this.engine.loadProfile(empty, safe, false);
     this.selectedMappingIdx = null;
@@ -1249,6 +1333,11 @@ class GreiprAppStore {
     const res = this.engine.parseYamlProfile(yamlSource);
     if (!res.ok || !res.data) {
       return { ok: false, errors: res.errors, warnings: res.warnings };
+    }
+    const pdev = res.data.device ?? 'dt2';
+    if (pdev !== this.deviceId) {
+      const msg = `Profile is for ${pdev.toUpperCase()}; switch device in Settings to import it.`;
+      return { ok: false, errors: [msg], warnings: res.warnings };
     }
     const baseName = fileName.replace(/\.ya?ml$/i, '');
     const safe = await this.storage.saveProfile(baseName, res.data);

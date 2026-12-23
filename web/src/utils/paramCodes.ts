@@ -9,6 +9,7 @@ export const SECTION_CODE: Record<string, string> = {
   "LFO 1": "LF1",
   "LFO 2": "LF2",
   "LFO 3": "LF3",
+  "MIDI CC": "MCC",
   Trig: "TRG",
   Track: "TRK",
   Delay: "DLY",
@@ -26,6 +27,7 @@ export const SECTION_LABEL: Record<string, string> = {
   "LFO 1": "LFO 1",
   "LFO 2": "LFO 2",
   "LFO 3": "LFO 3",
+  "MIDI CC": "MIDI CC",
   Trig: "Trig",
   Track: "Track",
   Delay: "Delay",
@@ -41,6 +43,7 @@ export const PARAM_CODE: Record<string, string> = {
   "source.playMode": "PLY",
   "source.sample.slot": "SLT",
   "source.sample.bank": "BNK",
+  "source.bitReduction": "BIT",
   "source.dataE": "DTE",
   "source.dataF": "DTF",
   "source.dataG": "DTG",
@@ -50,6 +53,8 @@ export const PARAM_CODE: Record<string, string> = {
   "filter.frequency": "FRQ",
   "filter.dataF": "RES",
   "filter.dataG": "TYP",
+  "filter.resonance": "RES",
+  "filter.type": "TYP",
   "filter.envelope.depth": "DEP",
   "filter.envelope.attack": "ATK",
   "filter.envelope.decay": "DEC",
@@ -64,6 +69,7 @@ export const PARAM_CODE: Record<string, string> = {
   // Amp (AMP)
   "amp.volume": "VOL",
   "amp.pan": "PAN",
+  "amp.overdrive": "OVD",
   "amp.mode": "MOD",
   "amp.envelope.attack": "ATK",
   "amp.envelope.hold": "HLD",
@@ -142,6 +148,7 @@ export const PARAM_CODE: Record<string, string> = {
   "reverb.shelfGain": "SHG",
   "reverb.hpf": "HPF",
   "reverb.lpf": "LPF",
+  "reverb.prePost": "PRE",
   "reverb.mix": "MIX",
 
   // Global Chorus (CHR)
@@ -168,7 +175,21 @@ export const PARAM_CODE: Record<string, string> = {
   "ext.inL_pan": "ILP",
   "ext.inR_level": "IRL",
   "ext.inR_pan": "IRP",
+  "ext.inL_delay": "ILD",
+  "ext.inR_delay": "IRD",
+  "ext.inL_reverb": "ILR",
+  "ext.inR_reverb": "IRR",
   "master.overdrive": "OVD",
+
+  // DT1 MIDI CC VAL 1..8 (MCC)
+  "midi.val1": "VL1",
+  "midi.val2": "VL2",
+  "midi.val3": "VL3",
+  "midi.val4": "VL4",
+  "midi.val5": "VL5",
+  "midi.val6": "VL6",
+  "midi.val7": "VL7",
+  "midi.val8": "VL8",
 
   // System Meta Actions (SYS)
   "meta.snap_load": "LOD",
@@ -198,6 +219,7 @@ export const PARAM_LABEL: Record<string, string> = {
   "source.playMode": "Play Mode",
   "source.sample.slot": "Sample Slot",
   "source.sample.bank": "Sample Bank",
+  "source.bitReduction": "Bit Reduction",
   "source.dataE": "Data E",
   "source.dataF": "Data F",
   "source.dataG": "Data G",
@@ -207,6 +229,8 @@ export const PARAM_LABEL: Record<string, string> = {
   "filter.frequency": "Frequency",
   "filter.dataF": "Resonance / Data F",
   "filter.dataG": "Type / Data G",
+  "filter.resonance": "Resonance",
+  "filter.type": "Filter Type",
   "filter.envelope.depth": "Env Depth",
   "filter.envelope.attack": "Env Attack",
   "filter.envelope.decay": "Env Decay",
@@ -221,6 +245,7 @@ export const PARAM_LABEL: Record<string, string> = {
   // Amp
   "amp.volume": "Volume",
   "amp.pan": "Pan",
+  "amp.overdrive": "Overdrive",
   "amp.mode": "Mode",
   "amp.envelope.attack": "Attack",
   "amp.envelope.hold": "Hold",
@@ -295,6 +320,7 @@ export const PARAM_LABEL: Record<string, string> = {
   "reverb.shelfGain": "Shelf Gain",
   "reverb.hpf": "HP Filter",
   "reverb.lpf": "LP Filter",
+  "reverb.prePost": "Pre/Post",
   "reverb.mix": "Mix Volume",
 
   // Chorus
@@ -321,7 +347,21 @@ export const PARAM_LABEL: Record<string, string> = {
   "ext.inL_pan": "Ext In L/LR Pan",
   "ext.inR_level": "Ext In R Level",
   "ext.inR_pan": "Ext In R Pan",
+  "ext.inL_delay": "Ext In L Delay",
+  "ext.inR_delay": "Ext In R Delay",
+  "ext.inL_reverb": "Ext In L Reverb",
+  "ext.inR_reverb": "Ext In R Reverb",
   "master.overdrive": "Master Overdrive",
+
+  // DT1 MIDI CC VAL 1..8
+  "midi.val1": "CC Val 1",
+  "midi.val2": "CC Val 2",
+  "midi.val3": "CC Val 3",
+  "midi.val4": "CC Val 4",
+  "midi.val5": "CC Val 5",
+  "midi.val6": "CC Val 6",
+  "midi.val7": "CC Val 7",
+  "midi.val8": "CC Val 8",
 
   // System Meta Actions
   "meta.snap_load": "Load Snapshot",

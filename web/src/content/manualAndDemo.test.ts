@@ -60,4 +60,45 @@ describe('Manual content & Demo showcase profile', () => {
       engine.destroy();
     }
   });
+
+  it('loads DT1 DEMO SHOWCASE cleanly into the real Lua WASM engine with snapshots', async () => {
+    const engine = await GreiprWasmEngine.create({
+      sendMidiShort: () => {},
+      sendMidiBytes: () => {},
+      portName: () => 'Virtual Ctrl',
+      nowMs: () => 1000,
+      getBpm: () => 120,
+      onChange: () => {},
+      onLearnCapture: () => {},
+    });
+
+    try {
+      engine.applyConfig({ device: 'dt1' });
+      const demo = buildDemoProfile('dt1');
+      expect(demo.device).toBe('dt1');
+      expect(engine.validateProfile(demo).ok).toBe(true);
+      engine.loadProfile(demo, 'DEMO SHOWCASE DT1', false);
+      const snap = engine.getSnapshot();
+
+      expect(snap.config.device).toBe('dt1');
+      expect(snap.config.active_profile).toBe('DEMO SHOWCASE DT1');
+      expect(snap.mappings).toHaveLength(demo.mappings.length);
+      expect(snap.feedback_rules).toHaveLength(demo.feedback_rules.length);
+
+      const s1 = snap.snapshots.find((s) => s.slot === 1);
+      const s2 = snap.snapshots.find((s) => s.slot === 2);
+      expect(s1?.filled).toBe(true);
+      expect(s1?.count).toBe(5);
+      expect(s2?.filled).toBe(true);
+      expect(s2?.count).toBe(5);
+
+      const yaml = engine.serializeYamlProfile(engine.exportProfile());
+      const parsed = engine.parseYamlProfile(yaml);
+      expect(parsed.ok).toBe(true);
+      expect(parsed.data?.device).toBe('dt1');
+      expect(parsed.errors).toEqual([]);
+    } finally {
+      engine.destroy();
+    }
+  });
 });
