@@ -68,6 +68,23 @@ export default defineConfig({
           },
         ]
       : [
+          {
+            name: 'goatcounter-analytics',
+            apply: 'build' as const,
+            transformIndexHtml() {
+              return [
+                {
+                  tag: 'script',
+                  attrs: {
+                    'data-goatcounter': 'https://ilatovskii.goatcounter.com/count',
+                    async: true,
+                    src: '//gc.zgo.at/count.js',
+                  },
+                  injectTo: 'body' as const,
+                },
+              ];
+            },
+          },
           VitePWA({
             registerType: 'autoUpdate',
             base,
