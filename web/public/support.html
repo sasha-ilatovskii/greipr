@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Greipr — Support &amp; FAQ</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #000000;
+      --panel: #0e0e0e;
+      --card: #141414;
+      --border: #262626;
+      --fg: #ffffff;
+      --fg-muted: rgba(255, 255, 255, 0.72);
+      --fg-dim: rgba(255, 255, 255, 0.48);
+      --accent: #c0fe04;
+      --cyan: #92e1e6;
+      --amber: #fbe601;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      line-height: 1.6;
+      font-size: 14px;
+    }
+    header {
+      border-bottom: 2px solid var(--cyan);
+      background: var(--panel);
+      padding: 18px 20px;
+    }
+    header .wrap {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--fg);
+      text-decoration: none;
+    }
+    nav a {
+      color: var(--cyan);
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-left: 16px;
+    }
+    nav a:hover { text-decoration: underline; }
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+    }
+    main {
+      padding: 28px 20px 48px;
+    }
+    h1 {
+      font-size: 24px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin: 0 0 8px;
+    }
+    .meta {
+      color: var(--cyan);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 24px;
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 18px 20px;
+      margin-bottom: 14px;
+    }
+    h2 {
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin: 0 0 10px;
+    }
+    h3 {
+      font-size: 13px;
+      color: var(--amber);
+      margin: 14px 0 4px;
+    }
+    h3:first-of-type { margin-top: 0; }
+    p, li { color: var(--fg-muted); margin: 0 0 10px; }
+    p:last-child, ul:last-child { margin-bottom: 0; }
+    ul { padding-left: 18px; }
+    code {
+      color: var(--accent);
+      background: #0a0a0a;
+      padding: 1px 5px;
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    a { color: var(--cyan); }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 18px 20px 32px;
+      color: var(--fg-dim);
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <a class="brand" href="./">GREIPR</a>
+      <nav>
+        <a href="./support.html">Support</a>
+        <a href="./privacy.html">Privacy</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <h1>Support &amp; FAQ</h1>
+    <div class="meta">Native MIDI Router for Elektron Digitakt II &amp; Digitakt I (OS 1.52A+)</div>
+
+    <section>
+      <h2>System Requirements</h2>
+      <ul>
+        <li><strong>iOS / iPadOS:</strong> iOS 26.0 or iPadOS 26.0 and later (required for user-initiated <code>BGContinuedProcessingTask</code> live background sessions).</li>
+        <li><strong>Hardware:</strong> Elektron Digitakt II or Elektron Digitakt I (OS 1.52A+) connected via USB-C / Lightning MIDI adapter, plus any class-compliant MIDI controller or Apple Network MIDI (RTP-MIDI) host.</li>
+        <li><strong>On-device Virtual MIDI:</strong> <code>Greipr IN</code> and <code>Greipr OUT</code> virtual Core MIDI endpoints work with compatible iOS apps such as TouchOSC and AUM.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Quick Troubleshooting</h2>
+      <h3>No MIDI output reaches Digitakt</h3>
+      <p>Greipr starts in <code>SAFE</code> mode by design. Press and hold <code>SAFE</code> in the top bar for 1 second until it switches to <code>ARMD</code>, and verify your Digitakt is assigned to slot <code>P01</code> in <code>STNG &rarr; MIDI PORTS</code>.</p>
+
+      <h3>WRONG DEVICE warning / cannot arm</h3>
+      <p>Your connected hardware does not match the selected model. Open <code>STNG &rarr; ENGINE &rarr; DEVICE</code> and switch between <code>DT2</code> and <code>DT1</code>, then tap <code>GET 0x54 + SYNC</code>.</p>
+
+      <h3>Locked-screen routing stops during a live set</h3>
+      <p>Before locking your iPhone or iPad, open <code>STNG &rarr; BACKGROUND SESSION</code>, choose a duration (1&ndash;180 min), and tap <code>START SESSION</code>. Keep the session active in the system Live Activity until your set ends.</p>
+
+      <h3>Network MIDI (RTP-MIDI) peers do not appear</h3>
+      <p>Enable <code>NETWORK SESSION</code> in <code>STNG &rarr; MIDI PORTS</code>, grant the iOS Local Network permission, and connect from macOS Audio MIDI Setup &rarr; MIDI Network.</p>
+
+      <h3>Testing without hardware</h3>
+      <p>Open <code>STNG &rarr; GUIDE &amp; DEMO &rarr; LOAD DEMO PROFILE</code> to load the built-in <code>DEMO SHOWCASE</code> profile with 6 mappings, 2 feedback rules, and pre-filled <code>S1</code>/<code>S2</code> snapshots.</p>
+    </section>
+
+    <section>
+      <h2>Report a Bug or Request a Feature</h2>
+      <p>Please open an issue on GitHub with your iOS/iPadOS version, Digitakt model &amp; OS version, controller setup, and (if applicable) the exported text from <code>STNG &rarr; MIDI LOG &rarr; EXPORT</code>:</p>
+      <p><a href="https://github.com/sasha-ilatovskii/greipr/issues">https://github.com/sasha-ilatovskii/greipr/issues</a></p>
+    </section>
+
+    <section>
+      <h2>Privacy &amp; Legal</h2>
+      <p>Read our <a href="./privacy.html">Privacy Policy</a> (zero data collection, 100% on-device).</p>
+      <p>Greipr is an independent third-party application and is not affiliated with or endorsed by Elektron Music Machines MAV AB. Elektron and Digitakt are trademarks of Elektron Music Machines MAV AB.</p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    Greipr MIDI Router &middot; Support &amp; Documentation
+  </footer>
+</body>
+</html>
